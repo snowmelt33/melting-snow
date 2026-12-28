@@ -1,0 +1,431 @@
+'use strict';
+const $=q=>document.querySelector(q);
+const icon=id=>'<svg aria-hidden="true"><use href="#'+id+'"/></svg>';
+const actions=['当前路线','照片栏','数值与事件','基础设置'];
+const labels=['当前数值','变化记录','额外事件','关键事件'];
+const pages=['route','gallery','data','settings'];
+const cover=$('#screen'),reader=$('#reader'),drawer=$('#drawer'),story=$('#story'),viewer=$('#viewer'),advance=$('#advance');
+function toast(str){
+ clearTimeout(toastTimer);$('#toast').textContent=str;$('#toast').classList.add('show');
+ toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),2000)
+}
+
+const home=$('#home');
+const cache=new Map(),folders=['与 X 有关的回忆','现在'];
+let book,trail=[],at=0,rev=0,scale=1,tab=0,mode='',openGroup='',menuOrigin=true,locked=false,toastTimer,album=[],photoIndex=0,chosen,activeVideo=null,finished=false,last=-500;
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const html=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const current=()=>book.pages[trail[at].id], step=()=>trail[at], data=()=>SnowBook.walk(book,trail);
+const text=t=>html(String(t||'').includes('{NPC}')?String(t).replaceAll('{NPC}',()=>data().name||'第八位入住者'):t);
+const tag=s=>s?'<div class="tag">'+html(s)+'</div>':'';
+const env=insert=>'<span class="env"><svg class="flap"><use href="#flap"/></svg>'+(insert||'')+'<svg class="front"><use href="#front"/></svg></span>';
+const later=(fn,ms)=>{let r=rev;setTimeout(()=>{if(r===rev)fn()},ms)};
+const cap=p=>'<div class="caption"><span class="meta">'+html(p.date)+'</span><span>'+html(p.caption)+'</span></div>';
+function setScale(s){scale=s;document.documentElement.style.setProperty('--size',[16,18,21][s]+'px')}
+function store(){try{localStorage.setItem(book.key,JSON.stringify({trail,at,scale}))}catch{toast('当前浏览器未能保存进度')}}
+function useBook(content){
+ const b=SnowBook.parse(content);
+ book=b;trail=[];at=0;cache.clear();
+ try{
+  const save=JSON.parse(localStorage.getItem(b.key));
+  if(save&&save.trail[save.at]&&save.trail.every(s=>b.pages[s.id])){trail=save.trail;at=save.at;setScale(save.scale)}
+ }catch{}
+ renderHome()
+}
+async function loadFile(name){
+ try{
+  const res=await fetch('./story/'+name+'.txt',{cache:'no-cache'});
+  if(!res.ok)throw new Error('无法读取 story/'+name+'.txt');
+  const draft=await res.text(),chunks=await Promise.all(draft.split(/\r?\n/).map(async line=>{
+   const inc=line.trim().match(/^【引入[|｜]([a-zA-Z0-9_-]+\.txt)】$/);
+   if(!inc)return line;
+   const r=await fetch('./story/'+inc[1],{cache:'no-cache'});
+   if(!r.ok)throw new Error('无法读取 story/'+inc[1]);
+   return await r.text()
+  }));
+  useBook(chunks.join('\n'));
+ }catch(e){renderHome(e.message)}
+}
+function stop(){rev++;if(activeVideo){activeVideo.pause();activeVideo.removeAttribute('src');activeVideo.load();activeVideo=null}}
+function renderHome(error=''){
+ stop();finished=false;reader.hidden=true;cover.hidden=true;reader.inert=false;reader.style.visibility='';home.hidden=false;mode='';
+ const canRead=book&&!error;
+
+ home.innerHTML='<div class="coverbox"><div class="hero"><h1 aria-label="融雪时刻最冷"><svg class="word-cn"><use href="#title"/></svg></h1><svg class="word-ko" aria-label="환승연애"><use href="#logo"/></svg></div><div class="intro">我们已经分手很久了啊。</div><div class="begins">'+
+  (canRead?'<button id="start" class="pill">'+env()+(trail.length?'继续阅读':'开始故事')+icon('next')+'</button>'+(trail.length?'<button id="reset">重新开始</button>':''):'<p class="warn">'+html(error)+'</p>')+'</div></div>';
+ $('#start')?.addEventListener('click',()=>start(false));
+ $('#reset')?.addEventListener('click',()=>{if(confirm('清空这一份稿件的阅读记录，重新开始？'))start(true)});
+}
+function start(reset){
+ if(reset||!trail.length){trail=[{id:0}];at=0}
+ home.hidden=true;reader.hidden=false;draw()
+}
+function updateScroll(){
+ const more=story.scrollHeight-story.clientHeight-story.scrollTop>3;
+ advance.classList.toggle('more',more);
+ advance.setAttribute('aria-label',more?'向下阅读':current()?.photos&&!step()?.seen?'显示照片':'继续');
+ advance.disabled=locked
+}
+story.onscroll=()=>{if(!reader.hidden&&trail.length){step().scroll=story.scrollTop;updateScroll()}};
+new ResizeObserver(()=>{if(trail.length&&!reader.hidden)updateScroll()}).observe(story);
+function waitFor(ms){locked=ms>0;updateScroll();if(ms)later(()=>{locked=false;updateScroll()},ms)}
+function validTap(){return !locked&&cover.hidden&&!drawer.open&&!viewer.open&&!reader.hidden&&performance.now()-last>280}
+function advanceTo(edit={}){
+ if(!validTap())return;
+ last=performance.now();
+ if(story.scrollHeight-story.scrollTop-story.clientHeight>3&&current().type!=='视频'){
+  story.scrollBy({top:story.clientHeight*.8,behavior:reduce?'instant':'smooth'});return
+ }
+ if(finished){renderHome();return}
+ const p=current();
+ if(p.photos&&!step().seen){reveal();return}
+ if(p.options.length&&edit.pick==null)return;
+ if(p.send&&!edit.sent)return;
+ if(p.type==='名单'&&!edit.name||p.type==='接续'&&!edit.seed)return;
+ const result=SnowBook.follow(book,trail,at,edit);trail=result.history;at=result.at;store();
+ locked=true;advance.disabled=true;
+ $('.scene')?.classList.add('exit');
+ later(()=>result.end?ending():draw(),reduce?0:380)
+}
+function back(){
+ if(!cover.hidden||drawer.open||viewer.open)return;
+ if(finished){draw();return}
+ if(current().photos&&step().seen&&!story.querySelector('.before')){draw(true);return}
+ if(at===0)return renderHome();
+ at--;draw()
+}
+function ending(){
+ stop();finished=true;locked=false;advance.hidden=true;
+ story.innerHTML='<div class="scene final">'+tag('未完待续')+'<button class="pill" data-go="route">回看路线</button><button class="pill" data-go="gallery">照片栏</button><button class="muted" data-home>返回封面</button></div>'
+}
+function stats(d){
+ return book.fields.map(k=>'<div class="row">'+html(k)+'<strong>'+d.values[k]+'</strong></div>').join('')||'<div class="note">暂无数值记录</div>'
+}
+function events(d,kind){
+ const all=book.events.filter(e=>e.kind===kind);
+ return '<div class="eyebrow"><span>'+kind+'</span><span>已触发　'+all.filter(e=>d.hits.has(e.id)).length+' / '+all.length+'</span></div>'+
+  (all.map(e=>{const lit=d.hits.has(e.id);return '<div class="row event '+(lit?'lit':'locked')+'">'+icon('star')+'<span>'+(lit?html(e.name):'？？？？？？')+'</span><span>'+(lit?'已触发':'未触发')+'</span></div>'}).join('')||'<p class="note">暂无事件</p>')
+}
+function handoff(d){
+ return '<form id="handoff">'+book.fields.map((k,i)=>'<label class="row">'+html(k)+'<input type="number" required step="1" name="s'+i+'" value="'+d.values[k]+'"></label>').join('')+
+ book.events.filter(e=>e.kind==='关键事件').map((e,i)=>'<label class="row"><input type="checkbox" name="e'+i+'" '+(d.hits.has(e.id)?'checked':'')+'> '+html(e.name)+'</label>').join('')+
+ '<button class="pill">确认并继续</button></form>'
+}
+const isTicket=p=>p.type==='视频'&&/^ticket_0[0-4]\.mp4$/.test(p.title);
+const ticketTitle=p=>['四张餐券入场','抽走釜山广安里','仁川松岛中央公园','京畿道南杨州','京畿道水原行宫洞'][Number(p.title[8])]||'用餐券';
+function inbox(p){
+ const empty=p.type==='无来信';
+ const lines=empty?[p.lines.join('')||'今天没有收到心动短信。']:p.lines;
+ const iconMail='<svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="7" width="26" height="18" rx="3"/><path d="M4 9l12 9 12-9M4 23l8-8m16 8-8-8"/>'+(empty?'':'<path class="heart" d="M16 22c-2-2-6-4.6-6-7.3 0-3.4 4.3-4.1 6-1.4 1.7-2.7 6-2 6 1.4 0 2.7-4 5.3-6 7.3z"/>')+'</svg>';
+ return '<div class="inbox'+(empty?' empty':'')+'" aria-live="polite">'+lines.map((msg,i)=>
+  '<section class="notice" style="--delay:'+(100+1120*i)+'ms"><div class="mailmark">'+iconMail+'</div><div class="mailcontent"><div class="mailhead"><span>心动短信</span>'+(empty?'':'<small>刚刚</small>')+'</div><p>'+text(msg.replace(/^“(.*)”$/,'$1'))+'</p></div></section>'
+ ).join('')+'</div>'
+}
+
+function display(p){
+ const label=p.type==='单采'?'单采':p.type==='私信'?'Instagram 私信':p.send?'匿名心动短信':p.scene;
+ const group=[p.day?'Day '+p.day:'',label].filter(Boolean).join(' · ');
+ const lines=p.lines.map(s=>'<p>'+text(s)+'</p>').join('');
+ const copy='<div class="copy">'+lines+'</div>';
+ const small=p.aside?'<p class="note sub">'+text(p.aside)+'</p>':'';
+ let body=tag(group)+copy,ms=0;
+ const byLine=(delay=0)=>p.lines.map((s,i)=>'<p class="line" style="animation-delay:'+(delay+i*.82)+'s">'+text(s)+'</p>').join('');
+ switch(p.type){
+  case '收信':case '无来信':
+   body=inbox(p);ms=reduce?0:(p.type==='无来信'?780:860+Math.max(0,p.lines.length-1)*1120);break;
+  case '独屏':case '信件':
+   ms=reduce?0:p.lines.length*820;
+   body=(p.type==='信件'?tag(p.title||'X 介绍信'):'')+'<div class="'+(p.type==='独屏'?'spot':'copy')+'">'+byLine()+'</div>';break;
+  case '信封':
+   ms=reduce?0:2600+p.lines.length*490;
+   body='<div class="opening">'+env('<span class="insert"><small>'+html(p.title||'EXchange')+'</small>'+p.lines.map((s,i)=>'<span style="--i:'+i+'">'+text(s)+'</span>').join('')+'</span>')+'</div>';break;
+  case '贺卡':body='<div class="paper card">'+lines+'</div>';break;
+  case 'EP':body='<div class="spot">'+tag('EPISODE '+p.ep)+'<p class="line">'+text(p.title)+'</p><p class="line" style="animation-delay:.82s">'+text(p.sub)+'</p></div>';ms=reduce?0:1600;break;
+  case '片名':body='<svg class="word-ko logo"><use href="#logo"/></svg>';break;
+  case '视频':body='<div class="film"><video muted playsinline preload="metadata" aria-label="'+html(p.title)+'"></video><button data-play hidden class="pill">点击播放</button><button data-skip>跳过</button></div>';break;
+  case '私信':case '弹窗':body=tag(p.type==='私信'?label:'')+'<div class="pop '+(p.type==='弹窗'?'centered':'')+'">'+(p.type==='弹窗'?env():'')+'<h2>'+text(p.title)+'</h2>'+copy+'</div>';break;
+  case '名单':body=tag('入住者名单')+'<div class="cast">'+lines+'</div><form id="npc"><input name="name" autocomplete="off" required maxlength="12" aria-label="第八位入住者姓名" placeholder="请输入他的名字" value="'+html(data().name)+'"><button>确定</button></form>';break;
+  case '结算':{
+   const d=data(),result=SnowBook.result(p,d);
+   body=tag(p.title||'阶段结算')+copy+stats(d)+'<br>'+events(d,'关键事件')+(result?'<div class="q">'+text(result)+'</div>':'');break
+  }
+  case '接续':body=tag(p.title||'初始数据录入')+copy+handoff(data());break;
+ }
+ if(p.type==='视频' && isTicket(p)){
+   body='<div class="film tickets"><div class="t-frame"><video muted playsinline preload="auto" aria-label="'+ticketTitle(p)+'"></video></div><button data-play hidden class="pill">点击播放</button><button data-skip>跳过</button></div>';
+  }
+ if(small)body+=small.replace('class="note sub"','class="note sub" style="animation-delay:'+ms+'ms"');
+ if(p.question!==undefined){
+  if(p.type==='视频')body+='<div class="after-ticket" hidden>';
+  body+=(p.question?'<div class="q">'+text(p.question)+'</div>':'')+'<div class="choices">'+p.options.map((opt,i)=>'<button data-pick="'+i+'" class="choice" aria-pressed="'+(chosen===i)+'"><small>'+String(i+1).padStart(2,'0')+'</small><span>'+text(opt.text)+'</span>'+icon('next')+'</button>').join('')+'</div>';
+  if(p.send)body+='<button class="pill" id="send" '+(p.options.length&&chosen==null?'disabled':'')+'>发送</button>'
+ }
+ if(p.type==='视频'&&p.options.length)body+='</div>';
+ return {body,ms}
+}
+function draw(before=false){
+ stop();finished=false;const p=current();
+ chosen=step().pick;
+ $('#date').innerHTML=p.day?html(p.date)+' <i>/</i> DAY '+html(p.day):'PROLOGUE';
+ const {body,ms}=display(p);
+ const oldScroll=before?0:(step().scroll||0);
+ story.innerHTML='<article class="scene '+(before?'before':'')+'">'+body+'</article>';
+ story.scrollTop=oldScroll;
+ advance.hidden=p.question!==undefined||['名单','接续','视频'].includes(p.type);
+ waitFor(ms);store();
+ if(p.type==='视频')movie(p);
+ if(p.photos){
+  p.photos.forEach(loadPic);
+  if(step().seen&&!before)reveal(true,oldScroll)
+ }else if(!p.options.length&&book.pages[p.next]?.photos)book.pages[p.next].photos.forEach(loadPic);
+ if(p.type==='名单')$('#npc').onsubmit=e=>{e.preventDefault();const name=e.target.elements.name.value.trim();if(!name||p.lines.includes(name))return toast('请换一个未使用的名字');advanceTo({name})};
+ if(p.type==='接续')$('#handoff').onsubmit=e=>{
+  e.preventDefault();const f=new FormData(e.target),seed={values:{},events:[]};
+  book.fields.forEach((k,i)=>seed.values[k]=Number(f.get('s'+i)));
+  book.events.filter(ev=>ev.kind==='关键事件').forEach((ev,i)=>{if(f.has('e'+i))seed.events.push(ev.id)});
+  advanceTo({seed})
+ }
+}
+function movie(p){
+ const v=$('video'),b=$('[data-play]');activeVideo=v;
+ if(p.title==='calendar.mp4')v.style.width='min(64vw,46svh,380px)';
+ const film=story.querySelector('.film'),choices=story.querySelector('.after-ticket');
+ if(isTicket(p))film.classList.toggle('with-options',!!choices);
+ const skip=film.querySelector('[data-skip]');
+ function showOptions(){
+  if(v!==activeVideo||!choices||!choices.hidden)return;
+  v.pause();v.dataset.done='1';skip.hidden=true;b.hidden=true;choices.hidden=false;
+  film.classList.add('ready');updateScroll();
+ }
+ if(choices)skip.onclick=e=>{
+   e.stopPropagation();
+   if(!validTap())return;
+   if(Number.isFinite(v.duration)&&v.duration>0)v.currentTime=Math.max(0,v.duration-.06);
+   showOptions();
+ };
+ const done=()=>{if(v!==activeVideo)return;
+  if(choices){showOptions();return}
+v.dataset.done='1';if(!drawer.open&&cover.hidden&&validTap())advanceTo();else{b.textContent='继续';b.hidden=false}};
+ v.onended=done;v.onerror=()=>{if(activeVideo!==v)return;if(isTicket(p)){
+   film.querySelector('.t-frame').innerHTML='<div class="t-fallback">'+(p.title==='ticket_00.mp4'?'仁川松岛　中央公园<br>京畿道南杨州<br>京畿道水原行宫洞<br>釜山广安里':ticketTitle(p))+'</div>';
+   if(choices){showOptions();return}
+  }
+  b.textContent='视频未就绪，继续';b.hidden=false;v.dataset.done='1'};
+ v.muted=true;v.src='./assets/video/'+encodeURIComponent(p.title);
+ const run=()=>{b.hidden=true;v.play().catch(()=>{if(activeVideo===v&&!v.dataset.done)b.hidden=false})};
+ b.onclick=()=>v.dataset.done?advanceTo():run();run()
+}
+
+
+function photoPaths(p){
+ const dir='./assets-'+p.folder+'/';
+ const names=[p.file,...['webp','jpg','jpeg','png','avif','JPG','JPEG','PNG','WEBP'].map(ext=>p.uid+'.'+ext)];
+ return [...new Set(names)].map(file=>dir+file);
+}
+function source(p){return {src:p.actualSrc||'./assets-'+p.folder+'/'+p.file}}
+function loadPic(p){
+ if(cache.has(p.uid))return cache.get(p.uid);
+ const paths=photoPaths(p);let pos=0;
+ const result=new Promise(resolve=>{
+  const img=new Image();let yielded=false;
+  const finish=(ok)=>{
+   if(yielded)return;yielded=true;
+   if(ok){p.actualSrc=paths[pos];p.ratio=img.naturalWidth/img.naturalHeight;p.available=true}
+   else{p.ratio=.75;p.available=false}
+   resolve(p)
+  };
+  img.onload=()=>finish(true);img.onerror=()=>{
+   if(yielded)return;
+   if(++pos<paths.length){img.src=paths[pos];return}
+   finish(false)
+  };img.src=paths[pos];
+  setTimeout(()=>finish(false),7000)
+ });
+ cache.set(p.uid,result);return result
+}
+function pic(p,thumb=false){
+ const {src,half}=source(p);
+ const alt=html(p.uid);
+ const fit=thumb&&['top','bottom'].includes(p.focus)?p.focus:'center';
+ if(p.available===false)return '<span class="missing">'+alt+'</span>';
+ return '<img class="actual '+(half?'duo':'')+'" '+(thumb?'loading="lazy" ':'')+'src="'+html(src)+'" alt="'+alt+'" style="object-position:'+(half||fit)+'" draggable="false">'
+}
+function prepareGaps(root){
+ root.querySelectorAll('.actual').forEach(im=>{
+  const fail=()=>{const span=document.createElement('span');span.className='missing';span.textContent=im.alt;im.replaceWith(span)};
+  im.onerror=fail;if(im.complete&&!im.naturalWidth)fail()
+ })
+}
+async function reveal(still=false,scroll=0){
+ const page=current(),token=rev;
+ waitFor(0);locked=true;advance.disabled=true;
+ later(()=>{if(locked&&!step().seen&&!$('.reveal'))toast('照片载入中…')},750);
+ const photos=await Promise.all(page.photos.map(loadPic));if(token!==rev)return;
+ const two=photos.length===2,wide=photos.some(p=>p.ratio>1.1);
+ const scene=$('.scene');
+ const title=scene.querySelector('.tag')?.outerHTML||'';
+ const tail=[...scene.querySelectorAll('.copy p')].slice(-2).map(p=>p.outerHTML).join('');
+ const duration=reduce?(two ? .35 : 0):(two ? 1.45 : .69);
+ const wait=duration+1;
+ scene.className='scene reveal '+(still?'still ':'')+(two?'double ':'single ')+(wide?'wide':'');
+ scene.style.setProperty('--wait',wait+'s');
+ scene.innerHTML=title+'<div class="copy">'+tail+'</div><div class="prints">'+photos.map((p,i)=>{
+  const aspect=p.ratio||.75;
+  const w=Math.min(1,(two?1.24:1.21)*aspect),h=w/aspect;
+  return '<button class="print" data-photo="'+i+'" style="--w:'+w+';--h:'+h+'" aria-label="查看 '+html(p.uid)+' 大图">'+pic(p)+'</button>'
+ }).join('')+'</div>'+cap(photos[0]);
+ prepareGaps(scene);
+ story.scrollTop=still?scroll:0;
+ if(!two)scene.style.setProperty('--oneH',Math.min(1.21,1/photos[0].ratio)+.4);
+ const mark=()=>{step().seen=true;store();updateScroll()};
+ if(!still){
+   later(mark,duration*1000+12);
+   waitFor((wait+(reduce?.12:.69))*1000)
+ }else{mark();waitFor(0)}
+}
+$('#prev').onclick=back;
+advance.onclick=()=>{if(story.querySelector('.before')&&step().seen&&story.scrollHeight-story.scrollTop-story.clientHeight<4){if(validTap())reveal();return}advanceTo()};
+let down=null;
+reader.addEventListener('pointerdown',e=>{down=[e.clientX,e.clientY,Date.now(),story.scrollTop]});
+reader.onclick=e=>{
+ const b=e.target.closest('button');
+ if(b){
+  const d=b.dataset;
+  if(d.photo!=null&&step().seen&&!locked)return light(current().photos,Number(d.photo));
+  if(d.go)return openPanel(d.go,false);
+  if(d.home!=null)return renderHome();
+  if(d.skip!=null)return advanceTo();
+  if(d.pick!=null){
+   if(!validTap())return;
+   const i=Number(d.pick);
+   if(current().send){
+    chosen=i;story.querySelectorAll('.choice').forEach((el,j)=>el.setAttribute('aria-pressed',i===j));$('#send').disabled=false
+   }else advanceTo({pick:i})
+  }
+  if(b.id==='send')advanceTo(chosen==null?{sent:true}:{sent:true,pick:chosen});
+  return
+ }
+ if(e.target.closest('header,form,input,video,textarea')||getSelection()?.toString()||advance.hidden||locked)return;
+ if(down&&(Math.hypot(e.clientX-down[0],e.clientY-down[1])>12||Date.now()-down[2]>450||Math.abs(story.scrollTop-down[3])>8))return;
+ advance.click()
+};
+$('#menu').onclick=()=>drawer.showModal();
+$('#close').onclick=()=>drawer.close();
+$('#drawer nav').innerHTML=actions.map((a,i)=>'<button class="navrow" data-page="'+pages[i]+'">'+a+icon('next')+'</button>').join('');
+drawer.onclick=e=>{
+ if(e.clientX<drawer.getBoundingClientRect().left&&e.target===drawer)return drawer.close();
+ const btn=e.target.closest('[data-page]');
+ if(btn){drawer.close();openPanel(btn.dataset.page,true)}
+}
+function openPanel(type,fromMenu){
+ mode=type;menuOrigin=fromMenu;openGroup='';
+ if(mode==='data')tab=2;
+ reader.style.visibility='hidden';reader.inert=true;cover.hidden=false;renderPanel()
+}
+function closePanel(menu=false){
+ cover.hidden=true;reader.style.visibility='';reader.inert=false;mode='';openGroup='';
+ if(menu&&menuOrigin)drawer.showModal();
+ updateScroll()
+}
+function renderPanel(){
+ let markup='',title=actions[pages.indexOf(mode)];
+ if(mode==='route')markup=routePage();
+ if(mode==='settings')markup=settings();
+ if(mode==='data')markup=dataPage();
+ if(mode==='gallery'){title=openGroup||title;markup=photosPage()}
+ cover.innerHTML='<div class="sheethead"><button data-act="return" aria-label="返回">'+icon('back')+'</button><h1>'+title+'</h1><button aria-label="回到正文" data-act="exit">'+icon('cross')+'</button></div><div class="sheetbody"><div class="sheet">'+markup+'</div></div>';
+ prepareGaps(cover);
+ if(mode==='route')requestAnimationFrame(()=>cover.querySelector('.current')?.scrollIntoView({block:'nearest'}))
+}
+function routePage(){
+ const groups=new Map();
+ trail.forEach((s,i)=>{
+  const p=book.pages[s.id],day=p.day||'序';
+  if(!groups.has(day))groups.set(day,{date:p.date,nodes:[]});
+  const label=p.options[s.pick]?.text||p.question||(isTicket(p)?ticketTitle(p):p.title)||p.lines[0]||p.scene||p.type;
+  groups.get(day).nodes.push('<button class="node '+(i===at?'current':'')+'" data-node="'+i+'"><span>'+text(label)+'</span>'+(i===at?'<small>当前</small>':icon('next'))+'</button>')
+ });
+ return '<div class="eyebrow"><span>沿当前路线回看</span><span>'+trail.length+' 页</span></div>'+
+ [...groups].map(([day,g])=>'<details '+(day===(current().day||'序')?'open':'')+'><summary>'+(day==='序'?'序章':'DAY '+html(day))+'<span class="meta">'+html(g.date)+'</span>'+icon('next')+'</summary><div class="track">'+g.nodes.join('')+'</div></details>').join('')
+}
+const picsFor=title=>data().album.filter(p=>p.folder===(title===folders[0]?'memories':'now'));
+function photosPage(){
+ for(const pic of data().album)if(!cache.has(pic.uid)){
+  loadPic(pic).then(()=>{if(mode==='gallery'&&!cover.hidden){const old=$('.sheetbody')?.scrollTop||0;renderPanel();if($('.sheetbody'))$('.sheetbody').scrollTop=old}})
+ }
+ if(!openGroup)return folders.map(title=>{
+  const set=picsFor(title),picks=book.covers[title===folders[0]?'memories':'now'];
+  const fronts=picks.length?picks.map(uid=>set.find(p=>p.uid===uid)).filter(Boolean):set.slice(0,2);
+  return '<button class="folder" data-album="'+title+'"><span class="folderart">'+fronts.map(p=>pic(p,true)).join('')+'</span><span>'+title+'<span class="count">'+set.length+' 张</span></span>'+icon('next')+'</button>'
+ }).join('');
+ const photos=picsFor(openGroup);
+ if(!photos.length)return '<p class="note">暂时没有照片</p>';
+ return '<div class="eyebrow"><span>已收录</span><span>'+photos.length+' 张</span></div><div class="grid">'+photos.map((p,i)=>'<button class="thumb" data-photo="'+i+'" aria-label="查看 '+html(p.uid)+'">'+pic(p,true)+'</button>').join('')+'</div>'
+}
+function dataPage(){
+ const d=data();
+ let body='<div class="tabs">'+labels.map((s,i)=>'<button data-tab="'+i+'" aria-pressed="'+(tab===i)+'">'+s+'</button>').join('')+'</div>';
+ if(tab===0)body+=stats(d);
+ else if(tab===1)body+=d.changes.map(c=>'<div class="row">'+html(c.date)+'　'+text(c.what)+'<span>'+html(c.key)+' '+(c.delta>=0?'+':'')+c.delta+'</span></div>').join('')||'<p class="note">暂无变化</p>';
+ else body+=events(d,labels[tab]);
+ return body
+}
+function settings(){
+ return '<div class="setting">正文字号<div class="switches">'+['小','中','大'].map((s,i)=>'<button data-size="'+i+'" aria-pressed="'+(scale===i)+'">'+s+'</button>').join('')+'</div></div><div class="copy" style="margin:2em auto">“给我看看吧。”</div><button class="navrow" data-act="home">返回封面'+icon('next')+'</button><button class="navrow" data-act="reset">重新开始'+icon('next')+'</button>'
+}
+function panelBack(){if(openGroup){openGroup='';renderPanel()}else closePanel(true)}
+cover.onclick=e=>{
+ const b=e.target.closest('button');if(!b)return;
+ const d=b.dataset;
+ if(d.act==='return')return panelBack();
+ if(d.act==='exit')return closePanel();
+ if(d.act==='home'){closePanel();return renderHome()}
+ if(d.act==='reset'){if(confirm('清空当前稿件的阅读记录并重新开始？')){closePanel();start(true)}return}
+ if(d.node!=null){closePanel();at=Number(d.node);draw();return}
+ if(d.album){openGroup=d.album;return renderPanel()}
+ if(d.tab!=null){tab=Number(d.tab);renderPanel();return}
+ if(d.photo!=null)return light(picsFor(openGroup),Number(d.photo));
+ if(d.size!=null){setScale(Number(d.size));store();renderPanel()}
+}
+function light(list,n){
+ album=list;photoIndex=n;
+ viewer.innerHTML='<div class="lightbar"><span class="meta" id="counter"></span><button aria-label="关闭大图" data-close>'+icon('cross')+'</button></div><div class="lightframe"><div class="layers"></div>'+(list.length>1?'<button class="left" data-delta="-1" aria-label="上一张">'+icon('back')+'</button><button class="right" data-delta="1" aria-label="下一张">'+icon('next')+'</button>':'')+'</div><div id="bigcap"></div>';
+ viewer.showModal();slide(0)
+}
+let version=0;
+async function slide(delta){
+ const v=++version;
+ photoIndex=(photoIndex+delta+album.length)%album.length;
+ const p=album[photoIndex];await loadPic(p);
+ if(v!==version||!viewer.open)return;
+ const el=document.createElement('div');el.className='photoLayer';el.innerHTML=pic(p);
+ const layer=viewer.querySelector('.layers');layer.append(el);
+ requestAnimationFrame(()=>requestAnimationFrame(()=>{
+  if(v!==version){el.remove();return}
+  [...layer.children].forEach(c=>{if(c!==el){c.classList.remove('on');setTimeout(()=>c.remove(),380)}});
+  el.classList.add('on')
+ }));
+ $('#counter').textContent=String(photoIndex+1).padStart(2,'0')+' / '+String(album.length).padStart(2,'0');
+ $('#bigcap').innerHTML=cap(p);
+ if(album.length>1)loadPic(album[(photoIndex+1)%album.length])
+}
+let touch=null,swiped=-500;
+viewer.addEventListener('touchstart',e=>touch=e.touches[0].clientX,{passive:true});
+viewer.addEventListener('touchend',e=>{
+ const dx=e.changedTouches[0].clientX-touch;
+ if(Math.abs(dx)>40){slide(dx<0?1:-1);swiped=performance.now()}
+},{passive:true});
+viewer.onclick=e=>{
+ if(performance.now()-swiped<300)return;
+ const b=e.target.closest('button');
+ if(b?.dataset.delta)slide(Number(b.dataset.delta));else if(!e.target.closest('.lightframe'))viewer.close()
+};
+window.addEventListener('keydown',e=>{
+ if(drawer.open||e.target.closest('input,textarea,form')||!home.hidden)return;
+ if(viewer.open){if(e.key==='ArrowRight')slide(1);if(e.key==='ArrowLeft')slide(-1);return}
+ if(!cover.hidden){if(e.key==='Escape'){e.preventDefault();panelBack()}return}
+ if(e.key==='ArrowLeft')back();
+ if((e.key==='ArrowRight'||(e.code==='Space'&&!e.target.closest('button')))&&!advance.hidden){e.preventDefault();advance.click()}
+});
+
+loadFile('main');
