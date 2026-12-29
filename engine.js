@@ -38,7 +38,8 @@ function parse(source){
     const [form,...mods]=parts(line.replace(/^\s*\d+\s*[、.．)）]\s*/,''));
     const [text,target]=form.split(/\s*(?:→|->|=>)\s*/);
     if(!text||!target){fail('选项用「内容 → 分支名」');continue}
-    page.options.push({text,target,points:mods.filter(Boolean).map(point),line:n})
+    const requireLabel=mods.find(v=>v.startsWith('到过='));
+    page.options.push({text,target,when:requireLabel?.slice(3),points:mods.filter(v=>v&&v!==requireLabel).map(point),line:n})
    }else use().lines.push(line);
    continue
   }
@@ -69,10 +70,22 @@ function parse(source){
    case 'EP':ep=a;newSection('EP',b);page.sub=c;break;
    case '场景':flush();scene=a;break;
    case '分支':case '汇合':case '节点':flush();pending.push(a);break;
+   case '若到过':
+    if(!page||!a||!b)fail('若到过需在页末指定已到过的节点和目标节点');
+    else (page.rules||=[]).push({when:a,target:b});
+    break;
+   case '重读信件':
+    if(!a)fail('缺少原信节点');
+    newSection('信件','');page.recall=args;break;
+   case '聊天室':
+    if(!/^[a-zA-Z0-9_-]+$/.test(a))fail('请指定聊天室配置名');
+    newSection('聊天室',a);break;
    case '跳转':if(!page)fail('跳转应在目标页末尾、切页之前');else {page.jump=a;flush()}break;
    case '结束':if(!page){if(pages.length)pages.at(-1).end=true;else fail('结束前缺少页面')}else{page.end=true;flush()}break;
    case '独屏':case '字幕':case '单独呈现':newSection('独屏','');if(a)page.lines.push(a);break;
-   case '收信':case '无来信':case '正文':case '信封':case '信件':case '贺卡':case '私信':case '弹窗':case '单采':case '名单':case '结算':case '接续':case '片名':
+   case '收信':case '无来信':
+    newSection('来信信封','心动短信');flush();newSection(key,a);break;
+   case '正文':case '信封':case '信件':case '贺卡':case '私信':case '弹窗':case '单采':case '名单':case '结算':case '接续':case '片名':
     newSection(key,a);break;
    case '视频':
     if(!/^[a-zA-Z0-9_.-]+\.mp4$/i.test(a))fail('视频需使用英文、数字、点或下划线命名的 MP4 文件');
@@ -123,11 +136,21 @@ function parse(source){
  if(pending.length)fail('分支「'+pending.join('、')+'」还没有内容');
  if(!pages.length)fail('还没有可读的正文');
  for(const p of pages){
+  const resolveName=label=>{
+   if(!names.has(label))errors.push('第 '+p.line+' 行　找不到节点「'+label+'」');
+   return names.get(label)
+  };
+  if(p.recall){
+   p.letterIds=p.recall.map(resolveName);
+   if(p.letterIds.some(id=>pages[id]?.type!=='信件'||id>=p.id))errors.push('第 '+p.line+' 行　重读需要指向前面的信件')
+  }
+  for(const r of p.rules||[]){r.id=resolveName(r.when);r.next=resolveName(r.target)}
   if(p.jump&&p.options.length)errors.push('第 '+p.line+' 行　选项页不能同时跳转，请在每项后写目标。');
   if(p.jump&&!names.has(p.jump))errors.push('第 '+p.line+' 行　找不到「'+p.jump+'」');
   p.next=p.end?null:p.jump?names.get(p.jump):(p.id+1<pages.length?p.id+1:null);
   for(const item of p.options){
    if(!names.has(item.target))errors.push('第 '+item.line+' 行　找不到「'+item.target+'」');
+   if(item.when!==undefined){item.id=resolveName(item.when);p.filtered=true}
    item.next=names.get(item.target)
   }
  }
@@ -137,12 +160,29 @@ function parse(source){
  for(let i=0;i<source.length;i++)hash=Math.imul(hash^source.charCodeAt(i),16777619);
  return {pages,covers,events:[...events.values()],photos:[...media.values()],fields:[...fields],demo:isDemo,key:'snow-reader-v1-'+(hash>>>0).toString(36)}
 }
+// 只用当前游标之前的路径求值。回退改选时，旧分支不能改变信件、选项和去向。
+function pageAt(book,trail,at=trail.length-1){
+ const page=book.pages[trail[at].id];
+ if(!page)throw new Error('此存档的页面不在当前稿件中');
+ if(!page.letterIds&&!page.filtered&&!page.rules)return page;
+ const result={...page};
+ const prior=new Set(trail.slice(0,at).map(x=>x.id));
+ if(page.letterIds){
+  const original=book.pages[page.letterIds.find(id=>prior.has(id))];
+  if(!original)throw new Error('这条路线没有已选的介绍信');
+  result.title=original.title;result.lines=original.lines;
+ }
+ if(page.filtered)result.options=page.options.filter(item=>item.when===undefined||prior.has(item.id));
+ const jump=page.rules?.find(r=>prior.has(r.id));
+ if(jump)result.next=jump.next;
+ return result
+}
 function walk(book,trail,through=trail.length-1){
  const values=Object.create(null),hits=new Set(),album=new Map(),changes=[];
  for(const f of book.fields)values[f]=0;
  let name='';
  for(let i=0;i<=through;i++){
-  const step=trail[i],page=book.pages[step.id];
+  const step=trail[i],page=pageAt(book,trail,i);
   if(!page)throw new Error('此存档的页面不在当前稿件中');
   if(step.name)name=step.name;
   if(step.seed){
@@ -160,7 +200,7 @@ function walk(book,trail,through=trail.length-1){
  return {values,hits,album:[...album.values()],changes,name}
 }
 function follow(book,history,at,edit={}){
- const step=history[at],p=book.pages[step.id];
+ const step=history[at],p=pageAt(book,history,at);
  const target=p.options.length?p.options[edit.pick]?.next:p.next;
  if(p.options.length&&target==null)throw new Error('请先选择一项');
  const changed=Object.keys(edit).some(k=>JSON.stringify(edit[k])!==JSON.stringify(step[k]));
@@ -173,6 +213,6 @@ function follow(book,history,at,edit={}){
 function result(p,d){
  return (p.checks||[]).find(r=>r.has.every(t=>t.event?d.hits.has(t.event):d.values[t.field]>=t.value))?.label||''
 }
-return {parse,walk,follow,result}
+return {parse,pageAt,walk,follow,result}
 })();
 if(typeof module!=='undefined')module.exports=SnowBook;
