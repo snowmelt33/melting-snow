@@ -15,26 +15,52 @@ const cache=new Map(),folders=['与 X 有关的回忆','现在'];
 let book,trail=[],at=0,rev=0,scale=1,tab=0,mode='',openGroup='',menuOrigin=true,locked=false,toastTimer,album=[],photoIndex=0,chosen,activeVideo=null,finished=false,last=-500;
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
 const html=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const current=()=>book.pages[trail[at].id], step=()=>trail[at], data=()=>SnowBook.walk(book,trail);
+const current=()=>SnowBook.pageAt(book,trail,at), step=()=>trail[at], data=()=>SnowBook.walk(book,trail);
 const text=t=>html(String(t||'').includes('{NPC}')?String(t).replaceAll('{NPC}',()=>data().name||'第八位入住者'):t);
 const tag=s=>s?'<div class="tag">'+html(s)+'</div>':'';
 const env=insert=>'<span class="env"><svg class="flap"><use href="#flap"/></svg>'+(insert||'')+'<svg class="front"><use href="#front"/></svg></span>';
 const later=(fn,ms)=>{let r=rev;setTimeout(()=>{if(r===rev)fn()},ms)};
 const cap=p=>'<div class="caption"><span class="meta">'+html(p.date)+'</span><span>'+html(p.caption)+'</span></div>';
-function setScale(s){scale=s;document.documentElement.style.setProperty('--size',[16,18,21][s]+'px')}
-function store(){try{localStorage.setItem(book.key,JSON.stringify({trail,at,scale}))}catch{toast('当前浏览器未能保存进度')}}
+function setScale(s){scale=s;document.documentElement.style.setProperty('--size',[14.5,16,18][s]+'px')}
+function store(){try{localStorage.setItem(book.key,JSON.stringify({trail,at,scale,chatSpeed}))}catch{toast('当前浏览器未能保存进度')}}
+// 只兼容上一份正式包。按原选项走新版节点，避开删掉的重复页。
+// 老聊天室没有对应的双语进度，停在新聊天室入口。原记录保留。
+function previousSave(b){
+ if(b.key!=='snow-reader-v1-u383g7')return null;
+ const prev=JSON.parse(localStorage.getItem('snow-reader-v1-iazwzw'));
+ if(!prev?.trail?.[prev.at]||prev.trail[0].id!==0)return null;
+ const path=[];let id=0,position=-1;
+ for(const [i,old] of prev.trail.entries()){
+  if(i===prev.at)position=path.length;
+  if(b.pages[id]?.type==='来信信封'){
+   path.push({id});id=b.pages[id].next;
+  }
+  if(b.pages[id]?.type==='聊天室'){
+   path.push({id});if(position<0)position=path.length-1;break
+  }
+  const {scroll, ...saved}=old;
+  path.push({...saved,id});
+  const p=SnowBook.pageAt(b,path);
+  if(i<prev.trail.length-1){
+   id=p.options.length?p.options[old.pick]?.next:p.next;
+   if(id==null)return null
+  }
+ }
+ return {trail:path,at:position,scale:prev.scale}
+}
 function useBook(content){
  const b=SnowBook.parse(content);
+ for(const p of b.pages)if(p.type==='聊天室')SnowChat.check(SnowRooms[p.title]);
  book=b;trail=[];at=0;cache.clear();
  try{
-  const save=JSON.parse(localStorage.getItem(b.key));
-  if(save&&save.trail[save.at]&&save.trail.every(s=>b.pages[s.id])){trail=save.trail;at=save.at;setScale(save.scale)}
+  const save=JSON.parse(localStorage.getItem(b.key))??previousSave(b);
+  if(save&&save.trail[save.at]&&save.trail.every(s=>b.pages[s.id])){trail=save.trail;at=save.at;setScale(save.scale);chatSpeed=[1,2,4].includes(save.chatSpeed)?save.chatSpeed:1}
  }catch{}
  renderHome()
 }
 async function loadFile(name){
  try{
-  const res=await fetch('./story/'+name+'.txt',{cache:'no-cache'});
+  const res=await fetch('./story/'+name+'.txt?v=1229b',{cache:'no-cache'});
   if(!res.ok)throw new Error('无法读取 story/'+name+'.txt');
   const draft=await res.text(),chunks=await Promise.all(draft.split(/\r?\n/).map(async line=>{
    const inc=line.trim().match(/^【引入[|｜]([a-zA-Z0-9_-]+\.txt)】$/);
@@ -46,7 +72,8 @@ async function loadFile(name){
   useBook(chunks.join('\n'));
  }catch(e){renderHome(e.message)}
 }
-function stop(){rev++;if(activeVideo){activeVideo.pause();activeVideo.removeAttribute('src');activeVideo.load();activeVideo=null}}
+function stop(){
+ rev++;activeChat?.destroy();activeChat=null;reader.classList.remove('chatting');if(activeVideo){activeVideo.pause();activeVideo.removeAttribute('src');activeVideo.load();activeVideo=null}}
 function renderHome(error=''){
  stop();finished=false;reader.hidden=true;cover.hidden=true;reader.inert=false;reader.style.visibility='';home.hidden=false;mode='';
  const canRead=book&&!error;
@@ -71,9 +98,10 @@ new ResizeObserver(()=>{if(trail.length&&!reader.hidden)updateScroll()}).observe
 function waitFor(ms){locked=ms>0;updateScroll();if(ms)later(()=>{locked=false;updateScroll()},ms)}
 function validTap(){return !locked&&cover.hidden&&!drawer.open&&!viewer.open&&!reader.hidden&&performance.now()-last>280}
 function advanceTo(edit={}){
+ if(inRoom()&&!edit.completed)return;
  if(!validTap())return;
  last=performance.now();
- if(story.scrollHeight-story.scrollTop-story.clientHeight>3&&current().type!=='视频'){
+ if(!inRoom()&&story.scrollHeight-story.scrollTop-story.clientHeight>3&&current().type!=='视频'){
   story.scrollBy({top:story.clientHeight*.8,behavior:reduce?'instant':'smooth'});return
  }
  if(finished){renderHome();return}
@@ -113,29 +141,87 @@ function handoff(d){
 }
 const isTicket=p=>p.type==='视频'&&/^ticket_0[0-4]\.mp4$/.test(p.title);
 const ticketTitle=p=>['四张餐券入场','抽走釜山广安里','仁川松岛中央公园','京畿道南杨州','京畿道水原行宫洞'][Number(p.title[8])]||'用餐券';
+let activeChat=null,chatSpeed=1;
+const inRoom=()=>activeChat!==null;
+function openChat(p){
+ reader.classList.add('chatting');advance.hidden=true;locked=false;
+ story.scrollTop=0;
+ const state=step().chat??={answers:[],cursor:0};
+ activeChat=SnowChat.startChat(story,SnowRooms[p.title],state,{
+  speed:()=>chatSpeed,
+  faster:()=>{chatSpeed=chatSpeed===4?1:chatSpeed*2;store()},
+  menu:()=>drawer.showModal(),
+  paused:()=>drawer.open||!cover.hidden||viewer.open||!home.hidden,
+  save(changed){if(changed)trail.splice(at+1);store()},
+  back,
+  finish(){if(!validTap())return;advanceTo({completed:true})}
+ });
+ store()
+}
+// 中文词组和姓名尽可能不拆开，给最后一两个字留出相邻的词。显示文本不增删字符。
+const segmenter=typeof Intl!=='undefined'&&Intl.Segmenter?new Intl.Segmenter('zh-Hans',{granularity:'word'}):null;
+function prose(raw){
+ const value=String(raw).replaceAll('{NPC}',()=>data().name||'第八位入住者');
+ const names=/((?:韩维辰|章昊|刘昇彦|成韩彬|沈泉锐|金奎彬|金地雄|Terry|Berry|Ricky|值日|收拾|喝酒|室友|釜山|洗衣房))/gu;
+ const groups=[];
+ for(const [i,part] of value.split(names).entries()){
+  if(!part)continue;
+  const tokens=i%2?[part]:segmenter?Array.from(segmenter.segment(part),x=>x.segment):Array.from(part);
+  for(const word of tokens){
+   if(groups.length&&(/^[、。，！：；？…）”』」》,.?!]/u.test(word)||/[（“『「《]$/u.test(groups.at(-1))))groups[groups.length-1]+=word;
+   else groups.push(word)
+  }
+ }
+ if(!groups.length)return '';
+ let tail=groups.pop();
+ while(groups.length&&Array.from(tail.replace(/[\p{P}\s]/gu,'')).length<3&&tail.length+groups.at(-1).length<=9)tail=groups.pop()+tail;
+ groups.push(tail);
+ return groups.map(w=>w.length>1&&w.length<=10?'<span class="unit">'+html(w)+'</span>':html(w)).join('')
+}
+function letter(p){
+ const heading=html(p.title||'X 介绍信');
+ const parts=p.lines.map((s,i)=>'<p class="line" style="animation-delay:'+(0.22+i*.78)+'s">'+prose(s)+'</p>').join('');
+ return '<article class="letterSheet"><h2>'+heading+'</h2><div class="letterBody">'+parts+'</div></article>'
+}
+function mailGate(p){
+ const mail=book.pages[p.next],count=mail.type==='无来信'?0:mail.lines.length;
+ return '<button type="button" data-open-mail class="mailGate" aria-label="轻触信封，'+count+' 条短信">'+
+  '<span class="mailIcon">'+env()+'<span class="badge" data-count="'+count+'"><span>0</span></span></span>'+
+  '<span class="tapHint">轻触信封</span></button>'
+}
+function badgeAnimation(){
+ const badge=story.querySelector('.badge'),total=Number(badge.dataset.count);
+ if(reduce){badge.textContent=String(total);return}
+ if(!total)return;
+ later(()=>{
+  badge.innerHTML='<span class="flipOut" aria-hidden="true">0</span><span class="flipIn">'+total+'</span>';
+  later(()=>{badge.querySelector('.flipOut')?.remove()},400)
+ },580)
+}
 function inbox(p){
- const empty=p.type==='无来信';
+ const empty=p.type==='无来信'||!p.lines.length;
  const lines=empty?[p.lines.join('')||'今天没有收到心动短信。']:p.lines;
- const iconMail='<svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="7" width="26" height="18" rx="3"/><path d="M4 9l12 9 12-9M4 23l8-8m16 8-8-8"/>'+(empty?'':'<path class="heart" d="M16 22c-2-2-6-4.6-6-7.3 0-3.4 4.3-4.1 6-1.4 1.7-2.7 6-2 6 1.4 0 2.7-4 5.3-6 7.3z"/>')+'</svg>';
  return '<div class="inbox'+(empty?' empty':'')+'" aria-live="polite">'+lines.map((msg,i)=>
-  '<section class="notice" style="--delay:'+(100+1120*i)+'ms"><div class="mailmark">'+iconMail+'</div><div class="mailcontent"><div class="mailhead"><span>心动短信</span>'+(empty?'':'<small>刚刚</small>')+'</div><p>'+text(msg.replace(/^“(.*)”$/,'$1'))+'</p></div></section>'
+  '<section class="notice" style="--delay:'+(100+1120*i)+'ms"><p>'+prose(msg.replace(/^“(.*)”$/,'$1'))+'</p></section>'
  ).join('')+'</div>'
 }
 
 function display(p){
  const label=p.type==='单采'?'单采':p.type==='私信'?'Instagram 私信':p.send?'匿名心动短信':p.scene;
  const group=[p.day?'Day '+p.day:'',label].filter(Boolean).join(' · ');
- const lines=p.lines.map(s=>'<p>'+text(s)+'</p>').join('');
+ const lines=p.lines.map(s=>'<p>'+prose(s)+'</p>').join('');
  const copy='<div class="copy">'+lines+'</div>';
  const small=p.aside?'<p class="note sub">'+text(p.aside)+'</p>':'';
  let body=tag(group)+copy,ms=0;
  const byLine=(delay=0)=>p.lines.map((s,i)=>'<p class="line" style="animation-delay:'+(delay+i*.82)+'s">'+text(s)+'</p>').join('');
  switch(p.type){
+  case '来信信封':body=mailGate(p);ms=reduce?0:960;break;
   case '收信':case '无来信':
    body=inbox(p);ms=reduce?0:(p.type==='无来信'?780:860+Math.max(0,p.lines.length-1)*1120);break;
-  case '独屏':case '信件':
+  case '信件':body=letter(p);ms=reduce?0:220+p.lines.length*780;break;
+  case '独屏':
    ms=reduce?0:p.lines.length*820;
-   body=(p.type==='信件'?tag(p.title||'X 介绍信'):'')+'<div class="'+(p.type==='独屏'?'spot':'copy')+'">'+byLine()+'</div>';break;
+   body='<div class="spot">'+byLine()+'</div>';break;
   case '信封':
    ms=reduce?0:2600+p.lines.length*490;
    body='<div class="opening">'+env('<span class="insert"><small>'+html(p.title||'EXchange')+'</small>'+p.lines.map((s,i)=>'<span style="--i:'+i+'">'+text(s)+'</span>').join('')+'</span>')+'</div>';break;
@@ -157,7 +243,7 @@ function display(p){
  if(small)body+=small.replace('class="note sub"','class="note sub" style="animation-delay:'+ms+'ms"');
  if(p.question!==undefined){
   if(p.type==='视频')body+='<div class="after-ticket" hidden>';
-  body+=(p.question?'<div class="q">'+text(p.question)+'</div>':'')+'<div class="choices">'+p.options.map((opt,i)=>'<button data-pick="'+i+'" class="choice" aria-pressed="'+(chosen===i)+'"><small>'+String(i+1).padStart(2,'0')+'</small><span>'+text(opt.text)+'</span>'+icon('next')+'</button>').join('')+'</div>';
+  body+=(p.question?'<div class="q">'+text(p.question)+'</div>':'')+'<div class="choices">'+p.options.map((opt,i)=>'<button data-pick="'+i+'" class="choice" aria-pressed="'+(chosen===i)+'"><small>'+String(i+1).padStart(2,'0')+'</small><span>'+prose(opt.text)+'</span>'+icon('next')+'</button>').join('')+'</div>';
   if(p.send)body+='<button class="pill" id="send" '+(p.options.length&&chosen==null?'disabled':'')+'>发送</button>'
  }
  if(p.type==='视频'&&p.options.length)body+='</div>';
@@ -165,13 +251,15 @@ function display(p){
 }
 function draw(before=false){
  stop();finished=false;const p=current();
+ if(p.type==='聊天室')return openChat(p);
  chosen=step().pick;
  $('#date').innerHTML=p.day?html(p.date)+' <i>/</i> DAY '+html(p.day):'PROLOGUE';
  const {body,ms}=display(p);
  const oldScroll=before?0:(step().scroll||0);
  story.innerHTML='<article class="scene '+(before?'before':'')+'">'+body+'</article>';
  story.scrollTop=oldScroll;
- advance.hidden=p.question!==undefined||['名单','接续','视频'].includes(p.type);
+ advance.hidden=p.question!==undefined||['名单','接续','视频','来信信封'].includes(p.type);
+ if(p.type==='来信信封')badgeAnimation();
  waitFor(ms);store();
  if(p.type==='视频')movie(p);
  if(p.photos){
@@ -288,9 +376,11 @@ advance.onclick=()=>{if(story.querySelector('.before')&&step().seen&&story.scrol
 let down=null;
 reader.addEventListener('pointerdown',e=>{down=[e.clientX,e.clientY,Date.now(),story.scrollTop]});
 reader.onclick=e=>{
+ if(inRoom())return;
  const b=e.target.closest('button');
  if(b){
   const d=b.dataset;
+  if(d.openMail!=null)return advanceTo();
   if(d.photo!=null&&step().seen&&!locked)return light(current().photos,Number(d.photo));
   if(d.go)return openPanel(d.go,false);
   if(d.home!=null)return renderHome();
@@ -340,9 +430,9 @@ function renderPanel(){
 function routePage(){
  const groups=new Map();
  trail.forEach((s,i)=>{
-  const p=book.pages[s.id],day=p.day||'序';
+  const p=SnowBook.pageAt(book,trail,i),day=p.day||'序';
   if(!groups.has(day))groups.set(day,{date:p.date,nodes:[]});
-  const label=p.options[s.pick]?.text||p.question||(isTicket(p)?ticketTitle(p):p.title)||p.lines[0]||p.scene||p.type;
+  const label=p.type==='聊天室'?'X 聊天室':p.options[s.pick]?.text||p.question||(isTicket(p)?ticketTitle(p):p.title)||p.lines[0]||p.scene||p.type;
   groups.get(day).nodes.push('<button class="node '+(i===at?'current':'')+'" data-node="'+i+'"><span>'+text(label)+'</span>'+(i===at?'<small>当前</small>':icon('next'))+'</button>')
  });
  return '<div class="eyebrow"><span>沿当前路线回看</span><span>'+trail.length+' 页</span></div>'+
@@ -424,6 +514,7 @@ window.addEventListener('keydown',e=>{
  if(drawer.open||e.target.closest('input,textarea,form')||!home.hidden)return;
  if(viewer.open){if(e.key==='ArrowRight')slide(1);if(e.key==='ArrowLeft')slide(-1);return}
  if(!cover.hidden){if(e.key==='Escape'){e.preventDefault();panelBack()}return}
+ if(inRoom()){if(e.key==='ArrowLeft')activeChat.rewind();return}
  if(e.key==='ArrowLeft')back();
  if((e.key==='ArrowRight'||(e.code==='Space'&&!e.target.closest('button')))&&!advance.hidden){e.preventDefault();advance.click()}
 });
