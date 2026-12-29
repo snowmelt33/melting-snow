@@ -10,7 +10,7 @@ function toast(str){
  toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),2000)
 }
 
-const home=$('#home');
+const home=$('#home'),skip=$('#skipVideo');
 const cache=new Map(),folders=['与 X 有关的回忆','现在'];
 let book,trail=[],at=0,rev=0,scale=1,tab=0,mode='',openGroup='',menuOrigin=true,locked=false,toastTimer,album=[],photoIndex=0,chosen,activeVideo=null,finished=false,last=-500;
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -73,12 +73,12 @@ async function loadFile(name){
  }catch(e){renderHome(e.message)}
 }
 function stop(){
- rev++;activeChat?.destroy();activeChat=null;reader.classList.remove('chatting');if(activeVideo){activeVideo.pause();activeVideo.removeAttribute('src');activeVideo.load();activeVideo=null}}
+ rev++;skip.hidden=true;skip.onclick=null;activeChat?.destroy();activeChat=null;reader.classList.remove('chatting');if(activeVideo){activeVideo.pause();activeVideo.removeAttribute('src');activeVideo.load();activeVideo=null}}
 function renderHome(error=''){
  stop();finished=false;reader.hidden=true;cover.hidden=true;reader.inert=false;reader.style.visibility='';home.hidden=false;mode='';
  const canRead=book&&!error;
 
- home.innerHTML='<div class="coverbox"><div class="hero"><h1 aria-label="融雪时刻最冷"><svg class="word-cn"><use href="#title"/></svg></h1><svg class="word-ko" aria-label="환승연애"><use href="#logo"/></svg></div><div class="intro">我们已经分手很久了啊。</div><div class="begins">'+
+ home.innerHTML='<div class="coverbox"><div class="hero"><h1 aria-label="融雪时刻最冷"><svg class="word-cn"><use href="#title"/></svg></h1><svg class="word-ko" aria-label="환승연애"><use href="#logo"/></svg></div><div class="begins">'+
   (canRead?'<button id="start" class="pill">'+env()+(trail.length?'继续阅读':'开始故事')+icon('next')+'</button>'+(trail.length?'<button id="reset">重新开始</button>':''):'<p class="warn">'+html(error)+'</p>')+'</div></div>';
  $('#start')?.addEventListener('click',()=>start(false));
  $('#reset')?.addEventListener('click',()=>{if(confirm('清空这一份稿件的阅读记录，重新开始？'))start(true)});
@@ -158,25 +158,34 @@ function openChat(p){
  });
  store()
 }
-// 中文词组和姓名尽可能不拆开，给最后一两个字留出相邻的词。显示文本不增删字符。
+// 只保护短词。多个紧邻的词是各自独立的换行单位，不把整段标成 nowrap。
 const segmenter=typeof Intl!=='undefined'&&Intl.Segmenter?new Intl.Segmenter('zh-Hans',{granularity:'word'}):null;
+const fixedWords=/(\{NPC\}|韩维辰|章昊|刘昇彦|成韩彬|沈泉锐|金奎彬|金地雄|Terry|Berry|Ricky|值日|收拾|喝酒|室友|釜山|洗衣房|进门|进来|进屋|出门|提着|抱着|纸箱|喘气|大包小包|要不要|会不会|有没有|是不是|不知道|为什么|怎么样|怎么了|没关系|不好意思|打招呼|坐下|吃糖|礼物|连帽卫衣|心动短信|生日快乐|意大利面|[0-9０-９]+(?:[.：:][0-9０-９]+)*(?:个人|分钟|小时|天|点|岁|条|次|张|月|日|年)?)/gu;
 function prose(raw){
- const value=String(raw).replaceAll('{NPC}',()=>data().name||'第八位入住者');
- const names=/((?:韩维辰|章昊|刘昇彦|成韩彬|沈泉锐|金奎彬|金地雄|Terry|Berry|Ricky|值日|收拾|喝酒|室友|釜山|洗衣房))/gu;
  const groups=[];
- for(const [i,part] of value.split(names).entries()){
-  if(!part)continue;
-  const tokens=i%2?[part]:segmenter?Array.from(segmenter.segment(part),x=>x.segment):Array.from(part);
-  for(const word of tokens){
-   if(groups.length&&(/^[、。，！：；？…）”』」》,.?!]/u.test(word)||/[（“『「《]$/u.test(groups.at(-1))))groups[groups.length-1]+=word;
-   else groups.push(word)
-  }
+ function add(word){
+  if(!word)return;
+  const prior=groups.at(-1);
+  if(prior&&(/^[、。，！：；？…）”』」》,.?!]/u.test(word)||/[（“『「《]$/u.test(prior))){
+   groups[groups.length-1]+=word
+  }else groups.push(word)
  }
- if(!groups.length)return '';
- let tail=groups.pop();
- while(groups.length&&Array.from(tail.replace(/[\p{P}\s]/gu,'')).length<3&&tail.length+groups.at(-1).length<=9)tail=groups.pop()+tail;
- groups.push(tail);
- return groups.map(w=>w.length>1&&w.length<=10?'<span class="unit">'+html(w)+'</span>':html(w)).join('')
+ for(const [index,part] of String(raw).split(fixedWords).entries()){
+  if(!part)continue;
+  if(index%2){add(part==='{NPC}'?data().name||'第八位入住者':part);continue}
+  if(segmenter)for(const item of segmenter.segment(part))add(item.segment);
+  else for(const c of part)add(c)
+ }
+ const lengthOf=t=>Array.from(t.replace(/[\p{P}\s]/gu,'')).length;
+ // 避免最后单独剩下一字或一个标点。尾部最多并入四个汉字。
+ let last=groups.pop()||'';
+ while(groups.length&&lengthOf(last)<3){
+  const prev=groups.at(-1);
+  if(/\s$|[、。，！：；？”]$/u.test(prev)||lengthOf(prev+last)>4||(prev+last).length>6)break;
+  last=groups.pop()+last
+ }
+ groups.push(last);
+ return groups.map(w=>w.length>1&&w.length<=8&&!/\s/.test(w)?'<span class="unit">'+html(w)+'</span>':html(w)).join('')
 }
 function letter(p){
  const heading=html(p.title||'X 介绍信');
@@ -228,7 +237,7 @@ function display(p){
   case '贺卡':body='<div class="paper card">'+lines+'</div>';break;
   case 'EP':body='<div class="spot">'+tag('EPISODE '+p.ep)+'<p class="line">'+text(p.title)+'</p><p class="line" style="animation-delay:.82s">'+text(p.sub)+'</p></div>';ms=reduce?0:1600;break;
   case '片名':body='<svg class="word-ko logo"><use href="#logo"/></svg>';break;
-  case '视频':body='<div class="film"><video muted playsinline preload="metadata" aria-label="'+html(p.title)+'"></video><button data-play hidden class="pill">点击播放</button><button data-skip>跳过</button></div>';break;
+  case '视频':body='<div class="film"><video muted playsinline preload="metadata" aria-label="'+html(p.title)+'"></video><button data-play hidden class="pill">点击播放</button></div>';break;
   case '私信':case '弹窗':body=tag(p.type==='私信'?label:'')+'<div class="pop '+(p.type==='弹窗'?'centered':'')+'">'+(p.type==='弹窗'?env():'')+'<h2>'+text(p.title)+'</h2>'+copy+'</div>';break;
   case '名单':body=tag('入住者名单')+'<div class="cast">'+lines+'</div><form id="npc"><input name="name" autocomplete="off" required maxlength="12" aria-label="第八位入住者姓名" placeholder="请输入他的名字" value="'+html(data().name)+'"><button>确定</button></form>';break;
   case '结算':{
@@ -238,7 +247,7 @@ function display(p){
   case '接续':body=tag(p.title||'初始数据录入')+copy+handoff(data());break;
  }
  if(p.type==='视频' && isTicket(p)){
-   body='<div class="film tickets"><div class="t-frame"><video muted playsinline preload="auto" aria-label="'+ticketTitle(p)+'"></video></div><button data-play hidden class="pill">点击播放</button><button data-skip>跳过</button></div>';
+   body='<div class="film tickets"><div class="t-frame"><video muted playsinline preload="auto" aria-label="'+ticketTitle(p)+'"></video></div><button data-play hidden class="pill">点击播放</button></div>';
   }
  if(small)body+=small.replace('class="note sub"','class="note sub" style="animation-delay:'+ms+'ms"');
  if(p.question!==undefined){
@@ -279,22 +288,23 @@ function movie(p){
  if(p.title==='calendar.mp4')v.style.width='min(64vw,46svh,380px)';
  const film=story.querySelector('.film'),choices=story.querySelector('.after-ticket');
  if(isTicket(p))film.classList.toggle('with-options',!!choices);
- const skip=film.querySelector('[data-skip]');
+ skip.hidden=false;
  function showOptions(){
   if(v!==activeVideo||!choices||!choices.hidden)return;
   v.pause();v.dataset.done='1';skip.hidden=true;b.hidden=true;choices.hidden=false;
   film.classList.add('ready');updateScroll();
  }
- if(choices)skip.onclick=e=>{
+ skip.onclick=e=>{
    e.stopPropagation();
-   if(!validTap())return;
+   if(v!==activeVideo||!validTap())return;
+   if(!choices){skip.hidden=true;v.pause();advanceTo();return}
    if(Number.isFinite(v.duration)&&v.duration>0)v.currentTime=Math.max(0,v.duration-.06);
    showOptions();
  };
- const done=()=>{if(v!==activeVideo)return;
+ const done=()=>{if(v!==activeVideo||v.dataset.done)return;skip.hidden=true;
   if(choices){showOptions();return}
 v.dataset.done='1';if(!drawer.open&&cover.hidden&&validTap())advanceTo();else{b.textContent='继续';b.hidden=false}};
- v.onended=done;v.onerror=()=>{if(activeVideo!==v)return;if(isTicket(p)){
+ v.onended=done;v.onerror=()=>{if(activeVideo!==v)return;skip.hidden=true;if(isTicket(p)){
    film.querySelector('.t-frame').innerHTML='<div class="t-fallback">'+(p.title==='ticket_00.mp4'?'仁川松岛　中央公园<br>京畿道南杨州<br>京畿道水原行宫洞<br>釜山广安里':ticketTitle(p))+'</div>';
    if(choices){showOptions();return}
   }
@@ -384,7 +394,6 @@ reader.onclick=e=>{
   if(d.photo!=null&&step().seen&&!locked)return light(current().photos,Number(d.photo));
   if(d.go)return openPanel(d.go,false);
   if(d.home!=null)return renderHome();
-  if(d.skip!=null)return advanceTo();
   if(d.pick!=null){
    if(!validTap())return;
    const i=Number(d.pick);
@@ -425,18 +434,36 @@ function renderPanel(){
  if(mode==='gallery'){title=openGroup||title;markup=photosPage()}
  cover.innerHTML='<div class="sheethead"><button data-act="return" aria-label="返回">'+icon('back')+'</button><h1>'+title+'</h1><button aria-label="回到正文" data-act="exit">'+icon('cross')+'</button></div><div class="sheetbody"><div class="sheet">'+markup+'</div></div>';
  prepareGaps(cover);
- if(mode==='route')requestAnimationFrame(()=>cover.querySelector('.current')?.scrollIntoView({block:'nearest'}))
+ if(mode==='route')requestAnimationFrame(()=>(cover.querySelector('.current')||cover.querySelector('.activeDay .dayHead'))?.scrollIntoView({block:'nearest'}))
 }
+// 历史保留完整页序。路线仅提供已走到的日期入口和选择页。
 function routePage(){
  const groups=new Map();
+ let total=0;
  trail.forEach((s,i)=>{
-  const p=SnowBook.pageAt(book,trail,i),day=p.day||'序';
-  if(!groups.has(day))groups.set(day,{date:p.date,nodes:[]});
-  const label=p.type==='聊天室'?'X 聊天室':p.options[s.pick]?.text||p.question||(isTicket(p)?ticketTitle(p):p.title)||p.lines[0]||p.scene||p.type;
-  groups.get(day).nodes.push('<button class="node '+(i===at?'current':'')+'" data-node="'+i+'"><span>'+text(label)+'</span>'+(i===at?'<small>当前</small>':icon('next'))+'</button>')
+  const p=SnowBook.pageAt(book,trail,i);
+  if(!p.day)return;
+  if(!groups.has(p.day))groups.set(p.day,{date:p.date,start:i,nodes:[]});
+  const group=groups.get(p.day),chat=p.type==='聊天室';
+  if(chat){
+   // 不暴露尚未遇到的问题或隐藏分支。整段对话只保留一个入口。
+   if(!s.chat||(!s.chat.answers.length&&SnowChat.chatPlan(SnowRooms[p.title],[])[s.chat.cursor]?.kind!=='ask'))return
+  }else if(!p.options.length)return;
+  const label=chat?'X 聊天室':p.question||p.scene||p.title||'选择';
+  const choice=p.options[s.pick]?.text;
+  const currentStep=at===i;
+  const caption=choice?'<span class="routeLabel">'+text(label)+'</span><span class="routePick">'+text(choice)+'</span>':'<span class="routePick">'+text(label)+'</span>';
+  group.nodes.push('<button class="node'+(currentStep?' current':'')+'" data-node="'+i+'"'+(currentStep?' aria-current="step"':'')+'><span class="routeText">'+caption+'</span>'+(currentStep?'<small>当前</small>':icon('next'))+'</button>');
+  total++
  });
- return '<div class="eyebrow"><span>沿当前路线回看</span><span>'+trail.length+' 页</span></div>'+
- [...groups].map(([day,g])=>'<details '+(day===(current().day||'序')?'open':'')+'><summary>'+(day==='序'?'序章':'DAY '+html(day))+'<span class="meta">'+html(g.date)+'</span>'+icon('next')+'</summary><div class="track">'+g.nodes.join('')+'</div></details>').join('')
+ if(!groups.size)return '<p class="note">进入 DAY 1 后，这里会记录每天的选择。</p>';
+ return '<div class="eyebrow"><span>已走过 '+groups.size+' 天</span><span>'+total+' 个选择页</span></div>'+
+ [...groups].map(([day,g])=>{
+  const dayName='DAY '+html(day),open=day===current().day;
+  const entry='<button class="dayJump" data-node="'+g.start+'" aria-label="回到 '+dayName+' 开头"'+(at===g.start?' aria-current="step"':'')+'>'+dayName+'<span class="meta">'+html(g.date)+'</span>'+icon('replay')+'</button>';
+  const toggle=g.nodes.length?'<button class="dayFold" aria-label="展开或收起 '+dayName+' 的选择" aria-expanded="'+open+'" aria-controls="route-'+g.start+'" data-fold="'+g.start+'">'+icon('next')+'</button>':'';
+  return '<section class="routeDay'+(open?' activeDay':'')+'"><div class="dayHead">'+entry+toggle+'</div><div class="track" id="route-'+g.start+'"'+(open&&g.nodes.length?'':' hidden')+'>'+g.nodes.join('')+'</div></section>'
+ }).join('')
 }
 const picsFor=title=>data().album.filter(p=>p.folder===(title===folders[0]?'memories':'now'));
 function photosPage(){
@@ -471,6 +498,10 @@ cover.onclick=e=>{
  if(d.act==='exit')return closePanel();
  if(d.act==='home'){closePanel();return renderHome()}
  if(d.act==='reset'){if(confirm('清空当前稿件的阅读记录并重新开始？')){closePanel();start(true)}return}
+ if(d.fold!=null){
+  const list=cover.querySelector('#route-'+d.fold);
+  list.hidden=!list.hidden;b.setAttribute('aria-expanded',String(!list.hidden));return
+ }
  if(d.node!=null){closePanel();at=Number(d.node);draw();return}
  if(d.album){openGroup=d.album;return renderPanel()}
  if(d.tab!=null){tab=Number(d.tab);renderPanel();return}
