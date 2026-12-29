@@ -1,7 +1,17 @@
-@font-face{font-family:Book;src:url(./assets/fonts/book.woff) format('woff');font-display:swap}
+@font-face{font-family:Book;src:url(./assets/fonts/book.woff?v=1229c) format('woff');font-display:block}
+@font-face{font-family:BookExtra;src:url(./assets/fonts/cn-4e00.woff2) format("woff2");unicode-range:U+4E00-56FF;font-display:swap}
+@font-face{font-family:BookExtra;src:url(./assets/fonts/cn-5700.woff2) format("woff2");unicode-range:U+5700-5FFF;font-display:swap}
+@font-face{font-family:BookExtra;src:url(./assets/fonts/cn-6000.woff2) format("woff2");unicode-range:U+6000-68FF;font-display:swap}
+@font-face{font-family:BookExtra;src:url(./assets/fonts/cn-6900.woff2) format("woff2");unicode-range:U+6900-71FF;font-display:swap}
+@font-face{font-family:BookExtra;src:url(./assets/fonts/cn-7200.woff2) format("woff2");unicode-range:U+7200-7AFF;font-display:swap}
+@font-face{font-family:BookExtra;src:url(./assets/fonts/cn-7b00.woff2) format("woff2");unicode-range:U+7B00-83FF;font-display:swap}
+@font-face{font-family:BookExtra;src:url(./assets/fonts/cn-8400.woff2) format("woff2");unicode-range:U+8400-8CFF;font-display:swap}
+@font-face{font-family:BookExtra;src:url(./assets/fonts/cn-8d00.woff2) format("woff2");unicode-range:U+8D00-95FF;font-display:swap}
+@font-face{font-family:BookExtra;src:url(./assets/fonts/cn-9600.woff2) format("woff2");unicode-range:U+9600-9EFF;font-display:swap}
+@font-face{font-family:BookExtra;src:url(./assets/fonts/cn-9f00.woff2) format("woff2");unicode-range:U+9F00-9FFF;font-display:swap}
 :root{
  color-scheme:dark;--paper:#f5f5f5;--soft:#b4b4b8;--line:#ffffff26;--ice:#cad9f5;--num:#9cb2e8;
- --s:Book,"Songti SC",STSong,"Noto Serif CJK SC",serif;--en:Georgia,'Times New Roman',serif;
+ --s:Book,BookExtra,"Songti SC",STSong,"Noto Serif CJK SC",serif;--en:Georgia,'Times New Roman',serif;
  --size:16px;--safe:env(safe-area-inset-top,0px);--end:env(safe-area-inset-bottom,0px);
  --bar:calc(clamp(64px,9svh,84px) + var(--safe));--foot:calc(clamp(80px,13.2svh,131px) + var(--end));
 }
@@ -40,7 +50,7 @@ p,h1,h2,figure{margin:0;font-weight:400}
 .tag:after{transform:rotate(180deg)}
 .copy{font-size:var(--size);line-height:2;letter-spacing:.025em}
 .copy p+p{margin-top:.89em}
-.copy p{font-kerning:normal;text-wrap:pretty}
+.copy p{font-kerning:normal}
 .q{font-size:1.15em;text-align:center;margin:1.3em 0}
 .choices{display:grid;gap:12px;margin:1.8em 0 0}
 .choice{justify-content:flex-start;text-align:left;border:1px solid #ffffff30;background:#ffffff0d;gap:14px;border-radius:12px;padding:13px 15px;min-height:58px;font-size:var(--size);transition:background .25s,border-color .25s}
@@ -180,7 +190,7 @@ details[open] summary svg{transform:rotate(270deg)}
 .word-cn{width:100%;height:auto;aspect-ratio:5947/960}
 .word-ko{width:54.35%;height:auto;aspect-ratio:1982/508;margin:5.5% auto 0}
 .logo{width:min(60vw,360px);margin:auto;animation:fade 1.5s both}
-.intro{font-size:clamp(15px,4.1vw,20px);letter-spacing:.18em;text-indent:.18em;margin:clamp(36px,7svh,78px) auto clamp(54px,11svh,108px);text-shadow:0 0 9px #000;white-space:nowrap}
+.begins{margin:clamp(60px,13svh,125px) auto 0}
 .pill{display:flex;margin:24px auto 0;border:1px solid #ffffff6b;border-radius:99px;padding:9px 25px;letter-spacing:.12em;gap:14px;min-height:50px;background:#ffffff08;color:white}
 .pill:disabled{opacity:.4}
 #start{margin-top:0;height:54px;font-size:17px;letter-spacing:.16em;min-width:207px}
@@ -225,7 +235,6 @@ input[type=file]{font-size:14px}
 .pop h2{font-size:19px;margin-bottom:18px}
 .film{text-align:center;position:relative}
 .film video{width:100%;max-height:60svh;object-fit:contain;display:block;margin:auto}
-.film button[data-skip]{display:flex;justify-self:center;margin:10px auto;color:var(--soft)}
 .print{--w:1;--h:1.2;width:calc(var(--pw) * var(--w) + var(--pw) * .094);height:calc(var(--pw) * var(--h) + var(--pw) * .193)}
 .prints{height:calc(var(--pw)*1.83)}
 .print:first-child{left:auto;right:49%;top:46%;translate:0 -50%}
@@ -255,7 +264,7 @@ input[type=file]{font-size:14px}
 #bigcap{width:92%;max-height:17svh;overflow:auto}
 #viewer .caption{margin-top:12px}
 @media(max-height:540px) and (orientation:landscape){
- .coverbox{padding:28px 0 58px}.intro{margin:20px auto}#start{height:42px;min-height:42px}
+ .coverbox{padding:28px 0 58px}.begins{margin-top:30px}#start{height:42px;min-height:42px}
  .tools{position:fixed;bottom:3px;background:#000d}
  .single.reveal{--pw:min(28vw,30svh)}
 }
@@ -282,7 +291,6 @@ input[type=file]{font-size:14px}
 .tickets .t-fallback{position:absolute;inset:0;display:grid;place-content:center;text-align:center;font-size:18px;line-height:2}
 .tickets.with-options .t-frame{width:min(100%,46svh);aspect-ratio:1.16}
 .tickets.with-options .t-frame video{top:64%}
-.tickets button[data-skip]{margin:0 auto}
 .after-ticket .choices{animation:fade .52s both;margin-top:10px;gap:10px}
 .after-ticket .choice{min-height:51px;padding:10px 15px}
 .tickets.with-options{transition:transform .4s}
@@ -291,8 +299,26 @@ input[type=file]{font-size:14px}
 
 /* 正文与纸信，单独居中的字幕沿用 22px。 */
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
-.copy p,.choice>span,.letterBody,.notice p{line-break:strict;word-break:normal;overflow-wrap:break-word;text-wrap:pretty}
-.unit{white-space:nowrap}
+.copy p,.choice>span,.letterBody,.notice p{word-break:normal}
+.unit{display:inline-block;vertical-align:baseline;white-space:nowrap}
+.copy p,.letterBody p,.choice>span,.notice p{text-wrap:wrap;word-spacing:normal;line-break:strict;overflow-wrap:break-word;font-synthesis:none}
+#skipVideo{align-self:flex-end;margin:0 auto calc(var(--end) + clamp(10px,2.1svh,24px));min-height:44px;min-width:84px;font:13px/1.6 var(--s);letter-spacing:.14em;color:#aaa;text-indent:.14em}
+#skipVideo:active{color:var(--ice)}
+@media(max-height:450px){#skipVideo{margin-bottom:var(--end)}}
+.routeDay+.routeDay{border-top:1px solid var(--line)}
+.dayHead{display:flex;align-items:center;justify-content:space-between;min-height:64px}
+.dayJump{font:17px/1.5 var(--en);letter-spacing:.09em;gap:13px}
+.dayJump .meta{color:#bbb}
+.dayJump svg{width:15px;color:var(--ice);opacity:.78}
+.dayJump[aria-current]{color:var(--ice)}
+.dayFold svg{width:15px;transform:rotate(90deg);color:var(--soft)}
+.dayFold[aria-expanded=true] svg{transform:rotate(-90deg)}
+.dayFold{margin-left:auto}
+.node .routeText{display:grid;gap:3px;min-width:0;flex:1;padding:10px 0}
+.node .routeLabel{font-size:12.5px;line-height:1.6;color:#acb9cd}
+.node .routePick{font-size:15.5px;line-height:1.7}
+.node .routeText span{display:block;min-width:0;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+
 .choices{grid-template-columns:minmax(0,1fr)}
 .choice{line-height:1.65;letter-spacing:.025em;min-width:0}
 .choice>span{min-width:0}
