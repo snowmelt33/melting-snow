@@ -1,5 +1,5 @@
 (()=>{
-const $=s=>document.querySelector(s),page='reading';
+const $=s=>document.querySelector(s);
 function snowfall(){
  const canvas=$('#snow'),ctx=canvas.getContext('2d');
  let w,h,flakes,lightSnow,last=0,raf=0;
@@ -96,29 +96,5 @@ function snowfall(){
  document.addEventListener('visibilitychange',refresh);
  window.addEventListener('resize',()=>{resize();refresh()});resize();refresh();
 }
-// A sparse original music-box score. Audio only starts on a user gesture.
-let audio,bus,music=false,clock,bar=0;
-const chords=[[45,52,59,60,64,71],[41,48,55,57,60,69],[48,55,59,62,64,67],[43,50,57,59,62,67],[45,52,55,60,64,72],[40,47,55,59,62,71],[41,48,55,57,60,69],[43,50,57,60,62,67]];
-function play(n,t,len,vol){
- const o=audio.createOscillator(),gain=audio.createGain();
- o.frequency.value=440*2**((n-69)/12);gain.gain.setValueAtTime(.0001,t);gain.gain.exponentialRampToValueAtTime(vol,t+.045);gain.gain.exponentialRampToValueAtTime(.0001,t+len);
- o.connect(gain);gain.connect(bus);o.start(t);o.stop(t+len+.1);
-}
-function measure(){
- const a=chords[bar%8],t=audio.currentTime+.05;
- [0,1,3,2,4,3,5,4].forEach((k,i)=>{if((bar+i)%5===4&&i>0)return;play(a[k],t+i*.56,i?3.7:6,i===6?.058:.041)});
- if(bar%2===0)play(a[5],t+1.12,4,.05);bar++;
-}
-function chime(){if(music){play(76,audio.currentTime,1.25,.09);play(79,audio.currentTime+.2,1.5,.08)}}
-$('#music').onclick=async function(){
- try{
- if(!audio){audio=new (window.AudioContext||window.webkitAudioContext)();bus=audio.createGain();bus.connect(audio.destination);bus.gain.value=0}
- await audio.resume();music=!music;
- bus.gain.setTargetAtTime(music?.72:0,audio.currentTime,.09);
- if(music){measure();clock=setInterval(measure,4480)}else clearInterval(clock);
- this.title=music?'关闭音乐':'开启音乐';this.setAttribute('aria-label',this.title);this.setAttribute('aria-pressed',music);
- }catch{this.title='当前浏览器不支持音乐';this.disabled=true}
-};
-document.addEventListener('visibilitychange',()=>{if(audio&&music)document.hidden?audio.suspend():audio.resume()});
-
-snowfall();})();
+snowfall();
+})();

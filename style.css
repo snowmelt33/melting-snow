@@ -33,7 +33,7 @@ p,h1,h2,figure{margin:0;font-weight:400}
 .date i{font-style:normal;color:#aaa;margin:0 6px}
 .round{border-radius:50%;width:42px;height:42px;min-height:42px;min-width:42px;border:1px solid #fff4;color:#eee;background:#000b}
 #music{margin-left:auto;margin-right:10px}
-#music[aria-pressed=true] .mute{display:none}
+:is(#music,#chatMusic)[aria-pressed=true] .mute{display:none}
 #story,.sheetbody{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#333 transparent}
 #story{display:flex;flex-direction:column;align-items:center;padding:0 0 1px}
 .scene,.sheet{width:min(87.5vw,580px);flex:none;position:relative;margin:auto;text-shadow:0 0 5px #000,0 0 2px #000}
@@ -364,6 +364,9 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 .chatTools{display:flex;align-items:center;justify-self:end}
 .chatTools button{color:#58aaff;font-size:15px}
 .chatTools svg{width:23px;height:23px;fill:currentColor;stroke:none}
+.chatTools #chatMusic{border:0;background:none;min-width:44px;min-height:44px}
+.chatTools #chatMusic svg{fill:none;stroke:currentColor;width:20px;height:20px}
+@media(max-width:330px){.chatHead{padding-inline:4px}.chatTools button,.chatTools #chatMusic{min-width:39px;width:39px}}
 .chatLog{overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:#555 transparent;overscroll-behavior:contain;flex:1;min-height:0;padding:4px 17px 12px}
 .bub{width:fit-content;max-width:81%;padding:9px 14px;border-radius:20px;position:relative;margin:5px 0;overflow-wrap:anywhere;isolation:isolate}
 .bub.them+.bub.me,.bub.me+.bub.them{margin-top:13px}

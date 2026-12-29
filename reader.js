@@ -11,6 +11,141 @@ function toast(str){
 }
 
 const home=$('#home'),skip=$('#skipVideo');
+// 配乐跟随当前阅读路径。Web Audio 的增益曲线与翻页定时器相互独立。
+// 只解码当前需要的曲目，不预取未走到的分支。每个播放实例只用一次。
+function createScore(button){
+ const pref='snow-bgm-enabled-v1';
+ const AudioCtx=window.AudioContext||window.webkitAudioContext;
+ let enabled=true,ctx=null,cueKey=null,track=null,voice=null,away=false;
+ try{enabled=localStorage.getItem(pref)!=='off'}catch{}
+ const audible=()=>enabled&&!document.hidden&&!away;
+ function paint(){
+  for(const el of [button,document.getElementById('chatMusic')]){
+   if(!el)continue;
+   el.title=enabled?'关闭音乐':'开启音乐';
+   el.setAttribute('aria-label',el.title);
+   el.setAttribute('aria-pressed',String(enabled));
+  }
+ }
+ // 只在点击事件内创建或解锁上下文。后续加载、解码均不阻塞阅读。
+ function unlock(){
+  if(!audible()||!AudioCtx)return;
+  try{
+   if(!ctx||ctx.state==='closed'){
+    ctx=new AudioCtx();
+    ctx.onstatechange=()=>{if(ctx.state==='running')pump()};
+    const silent=ctx.createBufferSource();
+    silent.buffer=ctx.createBuffer(1,1,ctx.sampleRate);
+    silent.connect(ctx.destination);
+    silent.onended=()=>silent.disconnect();
+    silent.start();
+   }
+   if(ctx.state!=='running')ctx.resume().then(pump).catch(()=>{});
+   pump()
+  }catch{} // 音频不可用时照常阅读
+ }
+ function release(v){
+  v.source.onended=null;
+  try{v.source.stop()}catch{}
+  v.source.disconnect();v.gain.disconnect();
+  if(voice===v)voice=null
+ }
+ function pause(){
+  const v=voice;
+  if(!v)return;
+  if(track===v.item)track.offset=Math.max(0,ctx.currentTime-v.start);
+  release(v)
+ }
+ function fade(seconds){
+  const v=voice;
+  if(!v)return;
+  if(!seconds||!audible()||ctx.state!=='running'){release(v);return}
+  if(v.leaving)return; // 快速连翻时不重置旧曲的淡出计时
+  v.leaving=true;
+  const now=ctx.currentTime,g=v.gain.gain,from=g.value;
+  g.cancelScheduledValues(now);
+  g.setValueAtTime(from,now);
+  g.linearRampToValueAtTime(0,now+seconds);
+  v.source.stop(now+seconds);
+ }
+ async function load(item){
+  item.request=new AbortController();
+  try{
+   const res=await fetch('./assets/audio/'+encodeURIComponent(item.file),{signal:item.request.signal});
+   if(!res.ok)return;
+   const bytes=await res.arrayBuffer();
+   if(item!==track)return;
+   const buffer=await ctx.decodeAudioData(bytes);
+   if(item===track){item.buffer=buffer;pump()}
+  }catch{}finally{
+   item.request=null;
+   if(item===track&&!item.buffer)track=null; // 缺文件、解码失败、请求被取消
+  }
+ }
+ function pump(){
+  const item=track;
+  if(!item||!audible()||!ctx||ctx.state!=='running')return;
+  if(!item.buffer){if(!item.request)load(item);return}
+  if(voice)return; // 旧曲的 onended 会在淡出结束时接力
+  if(item.offset>=item.buffer.duration){track=null;return}
+  try{
+   const source=ctx.createBufferSource(),gain=ctx.createGain(),now=ctx.currentTime;
+   const v=voice={source,gain,item,start:now-item.offset,leaving:false};
+   source.loop=false;source.buffer=item.buffer;
+   source.connect(gain);gain.connect(ctx.destination);
+   gain.gain.setValueAtTime(0,now);
+   gain.gain.linearRampToValueAtTime(.8,now+(item.offset ? .18 : .85));
+   source.onended=()=>{
+    if(voice!==v)return;
+    release(v);
+    if(track===item)track=null; // 保留 cueKey，翻页或再次打开开关不会重播
+    pump()
+   };
+   source.start(now,item.offset)
+  }catch{if(voice)release(voice);track=null}
+ }
+ function select(cue,rewind=false){
+  const key=cue?.key??null;
+  if(key===cueKey)return;
+  cueKey=key;
+  track?.request?.abort();
+  const cmd=cue?.command;
+  const file=cmd&&cmd!=='渐弱'&&cmd!=='停止';
+  track=file?{file:cmd,offset:0}:null;
+  fade(!cmd||cmd==='停止'?0:rewind ? .2 : cmd==='渐弱'?2.5:1.8);
+  pump()
+ }
+ function toggle(){
+  enabled=!enabled;
+  try{localStorage.setItem(pref,enabled?'on':'off')}catch{}
+  if(enabled)unlock();else pause();
+  paint()
+ }
+ function chatButton(){
+  const other=button.cloneNode(true);
+  other.id='chatMusic';other.onclick=toggle;
+  return other
+ }
+ button.onclick=toggle;paint();
+ // Safari 切回前台后若需新手势，在下一次实际点击时重试。
+ document.addEventListener('click',e=>{
+  if(ctx&&ctx.state!=='running'&&!e.target.closest('#music,#chatMusic'))unlock()
+ },true);
+ function foreground(){
+  if(!audible())pause();
+  else if(ctx)unlock()
+ }
+ document.addEventListener('visibilitychange',foreground);
+ window.addEventListener('pagehide',()=>{away=true;pause()});
+ window.addEventListener('pageshow',()=>{away=false;foreground()});
+ return {unlock,select,chatButton}
+}
+const score=createScore($('#music'));
+let lastMusicPage=-1;
+function resetScore(){
+ lastMusicPage=-1;score.select(null)
+}
+
 const cache=new Map(),folders=['与 X 有关的回忆','现在'];
 let book,trail=[],at=0,rev=0,scale=1,tab=0,mode='',openGroup='',menuOrigin=true,locked=false,toastTimer,album=[],photoIndex=0,chosen,activeVideo=null,finished=false,last=-500;
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -23,26 +158,44 @@ const later=(fn,ms)=>{let r=rev;setTimeout(()=>{if(r===rev)fn()},ms)};
 const cap=p=>'<div class="caption"><span class="meta">'+html(p.date)+'</span><span>'+html(p.caption)+'</span></div>';
 function setScale(s){scale=s;document.documentElement.style.setProperty('--size',[14.5,16,18][s]+'px')}
 function store(){try{localStorage.setItem(book.key,JSON.stringify({trail,at,scale,chatSpeed}))}catch{toast('当前浏览器未能保存进度')}}
-// 只兼容上一份正式包。按原选项走新版节点，避开删掉的重复页。
+// 按已知版本迁移存档。沿原选项恢复路线，避开已合并或删除的页面。
 // 老聊天室没有对应的双语进度，停在新聊天室入口。原记录保留。
 function previousSave(b){
+ if(b.key==='snow-reader-v1-e8f35l'){
+  // 这一稿将 DAY 1 入住的两页合在一起。早期进度先依原路径迁移，再折叠该页。
+  const old=JSON.parse(localStorage.getItem('snow-reader-v1-u383g7'))??legacySave(b,1);
+  if(!old?.trail?.[old.at])return null;
+  const path=[];let position=0;
+  for(const [i,s] of old.trail.entries()){
+   if(s.id!==16)path.push({...s,id:s.id>16?s.id-1:s.id});
+   if(i===old.at)position=path.length-1
+  }
+  return {...old,trail:path,at:position}
+ }
  if(b.key!=='snow-reader-v1-u383g7')return null;
+ return legacySave(b,0)
+}
+function legacySave(b,shift){
+ const page=id=>b.pages[shift&&id>=16?id-1:id];
  const prev=JSON.parse(localStorage.getItem('snow-reader-v1-iazwzw'));
  if(!prev?.trail?.[prev.at]||prev.trail[0].id!==0)return null;
  const path=[];let id=0,position=-1;
  for(const [i,old] of prev.trail.entries()){
   if(i===prev.at)position=path.length;
-  if(b.pages[id]?.type==='来信信封'){
-   path.push({id});id=b.pages[id].next;
+  if(page(id)?.type==='来信信封'){
+   path.push({id});id++;
   }
-  if(b.pages[id]?.type==='聊天室'){
+  if(page(id)?.type==='聊天室'){
    path.push({id});if(position<0)position=path.length-1;break
   }
   const {scroll, ...saved}=old;
   path.push({...saved,id});
-  const p=SnowBook.pageAt(b,path);
   if(i<prev.trail.length-1){
+   if(shift&&id===15){id++;continue}
+   const view=shift?path.filter(s=>s.id!==16).map(s=>({...s,id:s.id>16?s.id-1:s.id})):path;
+   const p=SnowBook.pageAt(b,view);
    id=p.options.length?p.options[old.pick]?.next:p.next;
+   if(shift&&id>15)id++;
    if(id==null)return null
   }
  }
@@ -60,7 +213,7 @@ function useBook(content){
 }
 async function loadFile(name){
  try{
-  const res=await fetch('./story/'+name+'.txt?v=1229b',{cache:'no-cache'});
+  const res=await fetch('./story/'+name+'.txt?v=1229d',{cache:'no-cache'});
   if(!res.ok)throw new Error('无法读取 story/'+name+'.txt');
   const draft=await res.text(),chunks=await Promise.all(draft.split(/\r?\n/).map(async line=>{
    const inc=line.trim().match(/^【引入[|｜]([a-zA-Z0-9_-]+\.txt)】$/);
@@ -75,6 +228,7 @@ async function loadFile(name){
 function stop(){
  rev++;skip.hidden=true;skip.onclick=null;activeChat?.destroy();activeChat=null;reader.classList.remove('chatting');if(activeVideo){activeVideo.pause();activeVideo.removeAttribute('src');activeVideo.load();activeVideo=null}}
 function renderHome(error=''){
+ resetScore();
  stop();finished=false;reader.hidden=true;cover.hidden=true;reader.inert=false;reader.style.visibility='';home.hidden=false;mode='';
  const canRead=book&&!error;
 
@@ -84,6 +238,7 @@ function renderHome(error=''){
  $('#reset')?.addEventListener('click',()=>{if(confirm('清空这一份稿件的阅读记录，重新开始？'))start(true)});
 }
 function start(reset){
+ resetScore();score.unlock();
  if(reset||!trail.length){trail=[{id:0}];at=0}
  home.hidden=true;reader.hidden=false;draw()
 }
@@ -123,6 +278,7 @@ function back(){
  at--;draw()
 }
 function ending(){
+ resetScore();
  stop();finished=true;locked=false;advance.hidden=true;
  story.innerHTML='<div class="scene final">'+tag('未完待续')+'<button class="pill" data-go="route">回看路线</button><button class="pill" data-go="gallery">照片栏</button><button class="muted" data-home>返回封面</button></div>'
 }
@@ -156,6 +312,7 @@ function openChat(p){
   back,
   finish(){if(!validTap())return;advanceTo({completed:true})}
  });
+ story.querySelector('.chatTools').prepend(score.chatButton());
  store()
 }
 // 只保护短词。多个紧邻的词是各自独立的换行单位，不把整段标成 nowrap。
@@ -260,6 +417,8 @@ function display(p){
 }
 function draw(before=false){
  stop();finished=false;const p=current();
+ score.select(SnowBook.musicAt(book,trail,at),at<lastMusicPage);
+ lastMusicPage=at;
  if(p.type==='聊天室')return openChat(p);
  chosen=step().pick;
  $('#date').innerHTML=p.day?html(p.date)+' <i>/</i> DAY '+html(p.day):'PROLOGUE';

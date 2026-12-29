@@ -6,7 +6,7 @@ const parts=s=>s.split(/[｜|]/).map(t=>t.trim());
 const safeName=s=>s&&s.length<51&&!['__proto__','constructor','prototype'].includes(s);
 function parse(source){
  const pages=[],names=new Map(),events=new Map(),fields=new Set(),media=new Map(),errors=[],pending=[],covers={now:[],memories:[]};
- let day='',date='',scene='',ep='',page=null,n=0,isDemo=false;
+ let pendingMusic='',day='',date='',scene='',ep='',page=null,n=0,isDemo=false;
  const fail=t=>errors.push('第 '+n+' 行　'+t);
  const fresh=()=>({day,date,scene,ep,type:'正文',lines:[],options:[],events:[],points:[],labels:[],line:n});
  const flush=()=>{
@@ -15,6 +15,7 @@ function parse(source){
    if(page.photos&&(page.question!==undefined||page.type!=='正文'))fail('照片请放在普通正文页的末尾，与特殊页面分开');
    if(!page.lines.length&&!page.options.length&&!page.send&&!page.photos&&page.type==='正文'&&!page.events.length&&!page.points.length){page=null;return}
    page.id=pages.length;
+   if(pendingMusic){page.music=pendingMusic;pendingMusic=''}
    for(const key of pending.splice(0)){
      if(names.has(key))fail('重复的分支名「'+key+'」');
      else names.set(key,page.id);
@@ -64,6 +65,14 @@ function parse(source){
      return {event:'关键事件·'+rule}
     });
     (page.checks||=[]).push({label:a,has});break
+   }
+   case '音乐':{
+    // 音乐是页面元数据，不单独生成一页，也不把文件名放进台词。
+    // 可写在页标题之前，或写在空的【独屏】等页标题之后、首行文字之前。
+    if(page&&(page.lines.length||page.options.length||page.photos||page.send||page.type==='视频'||page.type==='聊天室'))flush();
+    const valid=/^[^/\\\x00-\x1f]+\.mp3$/i.test(a);
+    pendingMusic=valid||a==='渐弱'?a:'停止';
+    tail='';break
    }
    case '切页':flush();break;
    case 'DAY':flush();day=a;date=b;scene='';break;
@@ -156,6 +165,8 @@ function parse(source){
  }
  // 无法抵达的页面通常来自分支名笔误，保留原稿供作者校对。
  if(errors.length)throw new Error(errors.slice(0,8).join('\n'));
+ // 仅调整配乐或注释不改变正文存档。保留正文的原始标点、空行和换行。
+ source=raw.filter(s=>!/^\s*(?:\/\/|【音乐[｜|])/.test(s)).join('\n');
  let hash=2166136261;
  for(let i=0;i<source.length;i++)hash=Math.imul(hash^source.charCodeAt(i),16777619);
  return {pages,covers,events:[...events.values()],photos:[...media.values()],fields:[...fields],demo:isDemo,key:'snow-reader-v1-'+(hash>>>0).toString(36)}
@@ -213,6 +224,14 @@ function follow(book,history,at,edit={}){
 function result(p,d){
  return (p.checks||[]).find(r=>r.has.every(t=>t.event?d.hits.has(t.event):d.values[t.field]>=t.value))?.label||''
 }
-return {parse,pageAt,walk,follow,result}
+// 仅查询玩家实际走过的路线，跳过的分支与回溯游标之后的音乐均不生效。
+function musicAt(book,trail,at=trail.length-1){
+ for(let i=at;i>=0;i--){
+  const page=book.pages[trail[i].id];
+  if(page.music)return {key:i+':'+page.id,command:page.music};
+ }
+ return null
+}
+return {parse,pageAt,walk,follow,result,musicAt}
 })();
 if(typeof module!=='undefined')module.exports=SnowBook;
