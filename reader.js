@@ -150,17 +150,31 @@ const cache=new Map(),folders=['与 X 有关的回忆','现在'];
 let book,trail=[],at=0,rev=0,scale=1,tab=0,mode='',openGroup='',menuOrigin=true,locked=false,toastTimer,album=[],photoIndex=0,chosen,activeVideo=null,finished=false,last=-500;
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
 const html=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const current=()=>SnowBook.pageAt(book,trail,at), step=()=>trail[at], data=()=>SnowBook.walk(book,trail);
+const current=()=>SnowBook.pageAt(book,trail,at), step=()=>trail[at], data=()=>SnowBook.walk(book,trail,at,true);
 const text=t=>html(String(t||'').includes('{NPC}')?String(t).replaceAll('{NPC}',()=>data().name||'第八位入住者'):t);
 const tag=s=>s?'<div class="tag">'+html(s)+'</div>':'';
 const env=insert=>'<span class="env"><svg class="flap"><use href="#flap"/></svg>'+(insert||'')+'<svg class="front"><use href="#front"/></svg></span>';
 const later=(fn,ms)=>{let r=rev;setTimeout(()=>{if(r===rev)fn()},ms)};
 const cap=p=>'<div class="caption"><span class="meta">'+html(p.date)+'</span><span>'+html(p.caption)+'</span></div>';
 function setScale(s){scale=s;document.documentElement.style.setProperty('--size',[14.5,16,18][s]+'px')}
-function store(){try{localStorage.setItem(book.key,JSON.stringify({trail,at,scale,chatSpeed}))}catch{toast('当前浏览器未能保存进度')}}
+const rooms=Object.assign(Object.create(null),typeof SnowRooms==='undefined'?{}:SnowRooms);
+let archive,replaying=null;
+const fromTitle=()=>mode==='memories'||mode==='collection';
+function remember(){if(!replaying&&step())archive.collect(data())}
+function store(){if(replaying)return;try{localStorage.setItem(book.key,JSON.stringify({trail,at,scale,chatSpeed}))}catch{toast('当前浏览器未能保存进度')}}
 // 按已知版本迁移存档。沿原选项恢复路线，避开已合并或删除的页面。
 // 老聊天室没有对应的双语进度，停在新聊天室入口。原记录保留。
 function previousSave(b){
+ // 已核对过的 112 页版本。仅在页面与选项顺序相同的版本之间迁移。
+ if(b.key==='snow-reader-v1-15cac36'){
+  const key='snow-reader-v1-2nis82';
+  return JSON.parse(localStorage.getItem(key))??previousSave({...b,key})
+ }
+ // Day 2 新增生日约会标记，112 页的编号及路线未变，旧档按实际路线重新计算事件。
+ if(b.key==='snow-reader-v1-2nis82'){
+  const key='snow-reader-v1-e8f35l';
+  return JSON.parse(localStorage.getItem(key))??previousSave({...b,key})
+ }
  if(b.key==='snow-reader-v1-e8f35l'){
   // 这一稿将 DAY 1 入住的两页合在一起。早期进度先依原路径迁移，再折叠该页。
   const old=JSON.parse(localStorage.getItem('snow-reader-v1-u383g7'))??legacySave(b,1);
@@ -203,26 +217,48 @@ function legacySave(b,shift){
 }
 function useBook(content){
  const b=SnowBook.parse(content);
- for(const p of b.pages)if(p.type==='聊天室')SnowChat.check(SnowRooms[p.title]);
+ for(const p of b.pages)if(p.type==='聊天室')SnowChat.check(rooms[p.title]);
  book=b;trail=[];at=0;cache.clear();
+ let storage;
+ try{storage=localStorage}catch{}
+ const path=(location.pathname||'/').replace(/index\.html$/,'');
+ archive=SnowCollection.create(book,storage,path,()=>toast('当前浏览器无法保存收藏，关闭后可能丢失'));
  try{
   const save=JSON.parse(localStorage.getItem(b.key))??previousSave(b);
   if(save&&save.trail[save.at]&&save.trail.every(s=>b.pages[s.id])){trail=save.trail;at=save.at;setScale(save.scale);chatSpeed=[1,2,4].includes(save.chatSpeed)?save.chatSpeed:1}
  }catch{}
+ if(trail.length){
+  try{archive.restore(trail,at)}catch{trail=[];at=0;toast('无法读取旧进度，原存档仍保留')}
+ }
  renderHome()
 }
 async function loadFile(name){
  try{
-  const res=await fetch('./story/'+name+'.txt?v=1229d',{cache:'no-cache'});
+  const res=await fetch('./story/'+name+'.txt?v=collection1',{cache:'no-cache'});
   if(!res.ok)throw new Error('无法读取 story/'+name+'.txt');
-  const draft=await res.text(),chunks=await Promise.all(draft.split(/\r?\n/).map(async line=>{
+  const draft=await res.text(),lines=draft.split(/\r?\n/);
+  const owners=lines.map(()=>name+'.txt');
+  const chunks=await Promise.all(lines.map(async (line,i)=>{
    const inc=line.trim().match(/^【引入[|｜]([a-zA-Z0-9_-]+\.txt)】$/);
    if(!inc)return line;
    const r=await fetch('./story/'+inc[1],{cache:'no-cache'});
    if(!r.ok)throw new Error('无法读取 story/'+inc[1]);
-   return await r.text()
+   owners[i]=inc[1];return (await r.text()).replace(/^\uFEFF/,'')
   }));
-  useBook(chunks.join('\n'));
+  const source=chunks.join('\n');
+  const files=new Set([...source.matchAll(/^[ \t]*【聊天室[|｜]\s*([a-zA-Z0-9_-]+\.txt)\s*】/gm)].map(m=>m[1]));
+  await Promise.all([...files].map(async file=>{
+    const r=await fetch('./story/'+file,{cache:'no-cache'});
+    if(!r.ok)throw new Error('无法读取 story/'+file);
+    rooms[file]=SnowChat.fromText(await r.text(),file)
+  }));
+  try{useBook(source)}catch(err){
+   // 对作者显示拆分后实际需要改的文件和行号。
+   const where=chunks.flatMap((chunk,i)=>chunk.split(/\r?\n/).map((_,j)=>[owners[i],owners[i]===name+'.txt'?i+1:j+1]));
+   throw Error(err.message.replace(/第 (\d+) 行/g,(whole,n)=>{
+    const row=where[+n-1];return row?row[0]+' 第 '+row[1]+' 行':whole
+   }))
+  }
  }catch(e){renderHome(e.message)}
 }
 function stop(){
@@ -233,10 +269,36 @@ function renderHome(error=''){
  const canRead=book&&!error;
 
  home.innerHTML='<div class="coverbox"><div class="hero"><h1 aria-label="融雪时刻最冷"><svg class="word-cn"><use href="#title"/></svg></h1><svg class="word-ko" aria-label="환승연애"><use href="#logo"/></svg></div><div class="begins">'+
-  (canRead?'<button id="start" class="pill">'+env()+(trail.length?'继续阅读':'开始故事')+icon('next')+'</button>'+(trail.length?'<button id="reset">重新开始</button>':''):'<p class="warn">'+html(error)+'</p>')+'</div></div>';
+  (canRead?'<button id="start" class="pill">'+env()+(trail.length?'继续阅读':'开始故事')+icon('next')+'</button>'+(trail.length?'<button id="reset">重新开始</button>':''):'<p class="warn">'+html(error)+'</p>')+'</div></div>'+
+  (canRead?'<nav class="archiveLinks" aria-label="收藏"><button data-library="memories">相册</button><button data-library="collection">事件 / 结局</button></nav>':'');
+ home.onclick=e=>{
+   const link=e.target.closest('[data-library]');
+   if(canRead&&link){archive.refresh();tab=0;home.hidden=true;openPanel(link.dataset.library,false)}
+ };
  $('#start')?.addEventListener('click',()=>start(false));
- $('#reset')?.addEventListener('click',()=>{if(confirm('清空这一份稿件的阅读记录，重新开始？'))start(true)});
+ $('#reset')?.addEventListener('click',()=>{if(confirm('重新开始本次故事？封面相册、事件和结局会保留。'))start(true)});
 }
+const menuIcon=$('#menu').innerHTML;
+function beginReplay(id){
+ if(mode!=='collection'||replaying)return;
+ const replay=archive.replay(id);if(!replay)return;
+ replaying={book,trail,at,tab,chatSpeed,top:$('.sheetbody')?.scrollTop||0,title:replay.title,ending:replay.ending};
+ resetScore();if(replay.ending)score.unlock();
+ book=replay.book;trail=replay.trail;at=0;
+ mode='';cover.hidden=true;reader.hidden=false;reader.inert=false;reader.style.visibility='';
+ reader.classList.add('replaying');$('#menu').innerHTML=icon('cross');$('#menu').setAttribute('aria-label','退出回放');
+ $('#music').hidden=!replay.ending;draw()
+}
+function exitReplay(){
+ if(!replaying)return;
+ stop();resetScore();
+ const saved=replaying;
+ ({book,trail,at,tab,chatSpeed}=saved);replaying=null;finished=false;
+ reader.hidden=true;reader.classList.remove('replaying');$('#menu').innerHTML=menuIcon;
+ $('#menu').setAttribute('aria-label','目录与设置');$('#music').hidden=false;
+ openPanel('collection',false);$('.sheetbody').scrollTop=saved.top
+}
+function returnHome(){if(replaying)return exitReplay();if(trail.length)store();renderHome()}
 function start(reset){
  resetScore();score.unlock();
  if(reset||!trail.length){trail=[{id:0}];at=0}
@@ -265,7 +327,12 @@ function advanceTo(edit={}){
  if(p.options.length&&edit.pick==null)return;
  if(p.send&&!edit.sent)return;
  if(p.type==='名单'&&!edit.name||p.type==='接续'&&!edit.seed)return;
- const result=SnowBook.follow(book,trail,at,edit);trail=result.history;at=result.at;store();
+ const result=SnowBook.follow(book,trail,at,edit);
+ if(!replaying){
+  if(p.events.length)archive.collect(SnowBook.walk(book,result.history,at));
+  archive.finish(result.history,at,result.end?null:result.history[result.at].id)
+ }
+ trail=result.history;at=result.at;store();
  locked=true;advance.disabled=true;
  $('.scene')?.classList.add('exit');
  later(()=>result.end?ending():draw(),reduce?0:380)
@@ -274,21 +341,38 @@ function back(){
  if(!cover.hidden||drawer.open||viewer.open)return;
  if(finished){draw();return}
  if(current().photos&&step().seen&&!story.querySelector('.before')){draw(true);return}
- if(at===0)return renderHome();
+ if(at===0)return returnHome();
  at--;draw()
 }
 function ending(){
+ if(replaying)return exitReplay();
+ const end=book.spans[current().span]?.ending;
  resetScore();
  stop();finished=true;locked=false;advance.hidden=true;
- story.innerHTML='<div class="scene final">'+tag('未完待续')+'<button class="pill" data-go="route">回看路线</button><button class="pill" data-go="gallery">照片栏</button><button class="muted" data-home>返回封面</button></div>'
+ story.innerHTML='<div class="scene final">'+tag(end?'结局已收录':'未完待续')+'<button class="pill" data-go="route">回看路线</button><button class="pill" data-go="gallery">照片栏</button><button class="muted" data-home>返回封面</button></div>'
 }
 function stats(d){
  return book.fields.map(k=>'<div class="row">'+html(k)+'<strong>'+d.values[k]+'</strong></div>').join('')||'<div class="note">暂无数值记录</div>'
 }
-function events(d,kind){
+const archiveTabs=['额外事件','关键事件','结局'];
+function events(d,kind,global=false){
  const all=book.events.filter(e=>e.kind===kind);
- return '<div class="eyebrow"><span>'+kind+'</span><span>已触发　'+all.filter(e=>d.hits.has(e.id)).length+' / '+all.length+'</span></div>'+
-  (all.map(e=>{const lit=d.hits.has(e.id);return '<div class="row event '+(lit?'lit':'locked')+'">'+icon('star')+'<span>'+(lit?html(e.name):'？？？？？？')+'</span><span>'+(lit?'已触发':'未触发')+'</span></div>'}).join('')||'<p class="note">暂无事件</p>')
+ if(all.every(e=>e.code))all.sort((a,b)=>a.code.localeCompare(b.code,'en',{numeric:true}));
+ const possible=global?null:SnowBook.remaining(book,trail,at);
+ const count=all.filter(e=>d.hits.has(e.id)).length;
+ return '<div class="eyebrow"><span>'+kind+'</span><span>'+(global?'已解锁':'已触发')+'　'+count+' / '+all.length+'</span></div>'+
+  (all.map(e=>{
+    const lit=d.hits.has(e.id),canPlay=global&&lit&&e.span!=null&&archive.complete.has(e.id);
+    const status=global?(canPlay?'回放':lit?'已解锁':'未解锁'):(lit?'已触发':possible.has(e.id)?'未触发':'已错过');
+    const el=canPlay?'button':'div';
+    return '<'+el+(canPlay?' data-replay="'+html(e.id)+'"':'')+' class="row event '+(lit?'lit':'locked')+'">'+icon('star')+
+      '<span>'+(lit?html(e.name)+(e.description?'<small>'+html(e.description)+'</small>':''):'？？？？？？')+
+      '</span><span>'+status+(canPlay?icon('next'):'')+'</span></'+el+'>'
+  }).join('')||'<p class="note">'+(kind==='结局'?'暂无结局':'暂无事件')+'</p>')
+}
+function archivePage(){
+ return '<div class="tabs archiveTabs">'+archiveTabs.map((s,i)=>'<button data-tab="'+i+'" aria-pressed="'+(tab===i)+'">'+s+'</button>').join('')+'</div>'+
+   events({hits:archive.events},archiveTabs[tab],true)
 }
 function handoff(d){
  return '<form id="handoff">'+book.fields.map((k,i)=>'<label class="row">'+html(k)+'<input type="number" required step="1" name="s'+i+'" value="'+d.values[k]+'"></label>').join('')+
@@ -303,16 +387,20 @@ function openChat(p){
  reader.classList.add('chatting');advance.hidden=true;locked=false;
  story.scrollTop=0;
  const state=step().chat??={answers:[],cursor:0};
- activeChat=SnowChat.startChat(story,SnowRooms[p.title],state,{
+ activeChat=SnowChat.startChat(story,rooms[p.title],state,{
   speed:()=>chatSpeed,
   faster:()=>{chatSpeed=chatSpeed===4?1:chatSpeed*2;store()},
-  menu:()=>drawer.showModal(),
+  menu:()=>replaying?exitReplay():drawer.showModal(),
   paused:()=>drawer.open||!cover.hidden||viewer.open||!home.hidden,
   save(changed){if(changed)trail.splice(at+1);store()},
   back,
   finish(){if(!validTap())return;advanceTo({completed:true})}
  });
- story.querySelector('.chatTools').prepend(score.chatButton());
+ if(replaying){
+  const exit=story.querySelector('[data-chat="menu"]');
+  exit.innerHTML=icon('cross');exit.setAttribute('aria-label','退出回放')
+ }
+ if(!replaying||replaying.ending)story.querySelector('.chatTools').prepend(score.chatButton());
  store()
 }
 // 只保护短词。多个紧邻的词是各自独立的换行单位，不把整段标成 nowrap。
@@ -417,11 +505,12 @@ function display(p){
 }
 function draw(before=false){
  stop();finished=false;const p=current();
+ if(p.events.length)remember();
  score.select(SnowBook.musicAt(book,trail,at),at<lastMusicPage);
  lastMusicPage=at;
  if(p.type==='聊天室')return openChat(p);
  chosen=step().pick;
- $('#date').innerHTML=p.day?html(p.date)+' <i>/</i> DAY '+html(p.day):'PROLOGUE';
+ $('#date').innerHTML=replaying?'<span class="replayLabel">回放　'+html(replaying.title)+'</span>':p.day?html(p.date)+' <i>/</i> DAY '+html(p.day):'PROLOGUE';
  const {body,ms}=display(p);
  const oldScroll=before?0:(step().scroll||0);
  story.innerHTML='<article class="scene '+(before?'before':'')+'">'+body+'</article>';
@@ -481,7 +570,7 @@ function photoPaths(p){
 }
 function source(p){return {src:p.actualSrc||'./assets-'+p.folder+'/'+p.file}}
 function loadPic(p){
- if(cache.has(p.uid))return cache.get(p.uid);
+ if(cache.has(p))return cache.get(p);
  const paths=photoPaths(p);let pos=0;
  const result=new Promise(resolve=>{
   const img=new Image();let yielded=false;
@@ -498,7 +587,7 @@ function loadPic(p){
   };img.src=paths[pos];
   setTimeout(()=>finish(false),7000)
  });
- cache.set(p.uid,result);return result
+ cache.set(p,result);return result
 }
 function pic(p,thumb=false){
  const {src,half}=source(p);
@@ -534,7 +623,14 @@ async function reveal(still=false,scroll=0){
  prepareGaps(scene);
  story.scrollTop=still?scroll:0;
  if(!two)scene.style.setProperty('--oneH',Math.min(1.21,1/photos[0].ratio)+.4);
- const mark=()=>{step().seen=true;store();updateScroll()};
+ const mark=()=>{
+  step().seen=true;
+  const visible=new Set(step().visible||[]);
+  for(const p of photos)if(p.available)visible.add(p.uid);
+  if(visible.size===photos.length)delete step().visible;
+  else step().visible=[...visible];
+  remember();store();updateScroll()
+ };
  if(!still){
    later(mark,duration*1000+12);
    waitFor((wait+(reduce?.12:.69))*1000)
@@ -552,7 +648,7 @@ reader.onclick=e=>{
   if(d.openMail!=null)return advanceTo();
   if(d.photo!=null&&step().seen&&!locked)return light(current().photos,Number(d.photo));
   if(d.go)return openPanel(d.go,false);
-  if(d.home!=null)return renderHome();
+  if(d.home!=null)return returnHome();
   if(d.pick!=null){
    if(!validTap())return;
    const i=Number(d.pick);
@@ -567,13 +663,14 @@ reader.onclick=e=>{
  if(down&&(Math.hypot(e.clientX-down[0],e.clientY-down[1])>12||Date.now()-down[2]>450||Math.abs(story.scrollTop-down[3])>8))return;
  advance.click()
 };
-$('#menu').onclick=()=>drawer.showModal();
+$('#menu').onclick=()=>replaying?exitReplay():drawer.showModal();
 $('#close').onclick=()=>drawer.close();
-$('#drawer nav').innerHTML=actions.map((a,i)=>'<button class="navrow" data-page="'+pages[i]+'">'+a+icon('next')+'</button>').join('');
+$('#drawer nav').innerHTML=actions.map((a,i)=>'<button class="navrow" data-page="'+pages[i]+'">'+a+icon('next')+'</button>').join('')+
+ '<button class="navrow homeLink" data-page="home">返回标题页'+icon('next')+'</button>';
 drawer.onclick=e=>{
  if(e.clientX<drawer.getBoundingClientRect().left&&e.target===drawer)return drawer.close();
  const btn=e.target.closest('[data-page]');
- if(btn){drawer.close();openPanel(btn.dataset.page,true)}
+ if(btn){drawer.close();if(btn.dataset.page==='home')return returnHome();openPanel(btn.dataset.page,true)}
 }
 function openPanel(type,fromMenu){
  mode=type;menuOrigin=fromMenu;openGroup='';
@@ -581,6 +678,7 @@ function openPanel(type,fromMenu){
  reader.style.visibility='hidden';reader.inert=true;cover.hidden=false;renderPanel()
 }
 function closePanel(menu=false){
+ if(fromTitle())return renderHome();
  cover.hidden=true;reader.style.visibility='';reader.inert=false;mode='';openGroup='';
  if(menu&&menuOrigin)drawer.showModal();
  updateScroll()
@@ -590,8 +688,10 @@ function renderPanel(){
  if(mode==='route')markup=routePage();
  if(mode==='settings')markup=settings();
  if(mode==='data')markup=dataPage();
+ if(mode==='collection'){title='事件 / 结局';markup=archivePage()}
+ if(mode==='memories'){title=openGroup||'相册';markup=photosPage()}
  if(mode==='gallery'){title=openGroup||title;markup=photosPage()}
- cover.innerHTML='<div class="sheethead"><button data-act="return" aria-label="返回">'+icon('back')+'</button><h1>'+title+'</h1><button aria-label="回到正文" data-act="exit">'+icon('cross')+'</button></div><div class="sheetbody"><div class="sheet">'+markup+'</div></div>';
+ cover.innerHTML='<div class="sheethead"><button data-act="return" aria-label="返回">'+icon('back')+'</button><h1>'+title+'</h1><button aria-label="'+(fromTitle()?'返回标题页':'回到正文')+'" data-act="exit">'+icon('cross')+'</button></div><div class="sheetbody"><div class="sheet">'+markup+'</div></div>';
  prepareGaps(cover);
  if(mode==='route')requestAnimationFrame(()=>(cover.querySelector('.current')||cover.querySelector('.activeDay .dayHead'))?.scrollIntoView({block:'nearest'}))
 }
@@ -606,7 +706,7 @@ function routePage(){
   const group=groups.get(p.day),chat=p.type==='聊天室';
   if(chat){
    // 不暴露尚未遇到的问题或隐藏分支。整段对话只保留一个入口。
-   if(!s.chat||(!s.chat.answers.length&&SnowChat.chatPlan(SnowRooms[p.title],[])[s.chat.cursor]?.kind!=='ask'))return
+   if(!s.chat||(!s.chat.answers.length&&SnowChat.chatPlan(rooms[p.title],[])[s.chat.cursor]?.kind!=='ask'))return
   }else if(!p.options.length)return;
   const label=chat?'X 聊天室':p.question||p.scene||p.title||'选择';
   const choice=p.options[s.pick]?.text;
@@ -624,19 +724,27 @@ function routePage(){
   return '<section class="routeDay'+(open?' activeDay':'')+'"><div class="dayHead">'+entry+toggle+'</div><div class="track" id="route-'+g.start+'"'+(open&&g.nodes.length?'':' hidden')+'>'+g.nodes.join('')+'</div></section>'
  }).join('')
 }
-const picsFor=title=>data().album.filter(p=>p.folder===(title===folders[0]?'memories':'now'));
+const folderId=title=>title===folders[0]?'memories':'now';
+const slotsFor=title=>mode==='memories'?archive.list(folderId(title)):data().album.filter(p=>p.folder===folderId(title));
+const picsFor=title=>slotsFor(title).filter(p=>mode!=='memories'||archive.photos.has(p.uid));
 function photosPage(){
- for(const pic of data().album)if(!cache.has(pic.uid)){
-  loadPic(pic).then(()=>{if(mode==='gallery'&&!cover.hidden){const old=$('.sheetbody')?.scrollTop||0;renderPanel();if($('.sheetbody'))$('.sheetbody').scrollTop=old}})
+ const global=mode==='memories',originalMode=mode;
+ const count=(title,set)=>set.length+(global?' / '+slotsFor(title).length:'')+' 张';
+ for(const title of (openGroup?[openGroup]:folders))for(const p of picsFor(title))if(!cache.has(p)){
+  loadPic(p).then(()=>{if(mode===originalMode&&!cover.hidden){const old=$('.sheetbody')?.scrollTop||0;renderPanel();if($('.sheetbody'))$('.sheetbody').scrollTop=old}})
  }
  if(!openGroup)return folders.map(title=>{
-  const set=picsFor(title),picks=book.covers[title===folders[0]?'memories':'now'];
+  const set=picsFor(title),picks=book.covers[folderId(title)];
   const fronts=picks.length?picks.map(uid=>set.find(p=>p.uid===uid)).filter(Boolean):set.slice(0,2);
-  return '<button class="folder" data-album="'+title+'"><span class="folderart">'+fronts.map(p=>pic(p,true)).join('')+'</span><span>'+title+'<span class="count">'+set.length+' 张</span></span>'+icon('next')+'</button>'
+  return '<button class="folder" data-album="'+title+'"><span class="folderart">'+fronts.map(p=>pic(p,true)).join('')+'</span><span>'+title+'<span class="count">'+count(title,set)+'</span></span>'+icon('next')+'</button>'
  }).join('');
- const photos=picsFor(openGroup);
- if(!photos.length)return '<p class="note">暂时没有照片</p>';
- return '<div class="eyebrow"><span>已收录</span><span>'+photos.length+' 张</span></div><div class="grid">'+photos.map((p,i)=>'<button class="thumb" data-photo="'+i+'" aria-label="查看 '+html(p.uid)+'">'+pic(p,true)+'</button>').join('')+'</div>'
+ const slots=slotsFor(openGroup),photos=picsFor(openGroup);
+ if(!slots.length)return '<p class="note">暂时没有照片</p>';
+ let idx=0;
+ return '<div class="eyebrow"><span>'+(global?'已解锁':'已收录')+'</span><span>'+count(openGroup,photos)+'</span></div><div class="grid">'+slots.map(p=>{
+  if(global&&!archive.photos.has(p.uid))return '<div class="thumb unseen" aria-label="未解锁">??</div>';
+  return '<button class="thumb" data-photo="'+(idx++)+'" aria-label="查看 '+html(p.uid)+'">'+pic(p,true)+'</button>'
+ }).join('')+'</div>'
 }
 function dataPage(){
  const d=data();
@@ -655,8 +763,9 @@ cover.onclick=e=>{
  const d=b.dataset;
  if(d.act==='return')return panelBack();
  if(d.act==='exit')return closePanel();
- if(d.act==='home'){closePanel();return renderHome()}
- if(d.act==='reset'){if(confirm('清空当前稿件的阅读记录并重新开始？')){closePanel();start(true)}return}
+ if(d.act==='home'){closePanel();return returnHome()}
+ if(d.replay)return beginReplay(d.replay);
+ if(d.act==='reset'){if(confirm('重新开始本次故事？封面收藏会保留。')){closePanel();start(true)}return}
  if(d.fold!=null){
   const list=cover.querySelector('#route-'+d.fold);
   list.hidden=!list.hidden;b.setAttribute('aria-expanded',String(!list.hidden));return
@@ -704,6 +813,7 @@ window.addEventListener('keydown',e=>{
  if(drawer.open||e.target.closest('input,textarea,form')||!home.hidden)return;
  if(viewer.open){if(e.key==='ArrowRight')slide(1);if(e.key==='ArrowLeft')slide(-1);return}
  if(!cover.hidden){if(e.key==='Escape'){e.preventDefault();panelBack()}return}
+ if(replaying&&e.key==='Escape')return exitReplay();
  if(inRoom()){if(e.key==='ArrowLeft')activeChat.rewind();return}
  if(e.key==='ArrowLeft')back();
  if((e.key==='ArrowRight'||(e.code==='Space'&&!e.target.closest('button')))&&!advance.hidden){e.preventDefault();advance.click()}

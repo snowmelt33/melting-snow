@@ -408,3 +408,22 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
  .lower{padding-bottom:var(--end)}
 }
 @media(prefers-reduced-motion:reduce){.bub.incoming,.typing i,.flipIn,.flipOut,.answers:not(:empty){animation:none}}
+
+/* 封面收藏。按钮与标题共用原背景，竖屏时留出系统手势区域。 */
+#home{flex-direction:column;justify-content:flex-start}
+#home .coverbox{flex:none;padding:clamp(52px,10svh,100px) 0 clamp(30px,6svh,68px)}
+.archiveLinks{width:min(80vw,330px);flex:none;display:flex;justify-content:center;gap:clamp(28px,9vw,54px);margin:0 auto clamp(12px,3.3svh,34px);animation:fade .8s ease both}
+.archiveLinks button{padding:0 10px;font-size:16px;letter-spacing:.07em;text-shadow:0 0 8px #000}
+.archiveLinks button:active,.homeLink:active{color:var(--ice)}
+.archiveTabs{justify-content:space-evenly}
+.archiveTabs button{padding:0 4px}
+.thumb.unseen{display:grid;place-items:center;pointer-events:none;background:#111214cc;border:1px solid #ffffff14;color:#9298a1;font:16px var(--en);letter-spacing:.15em}
+.row.event{width:100%;justify-content:flex-start;text-align:left}
+.event small{display:block;color:var(--soft);font-size:13px;line-height:1.7;margin-top:4px;letter-spacing:.04em}
+.row.event span:last-child{display:inline-flex;align-items:center;gap:4px}
+.event.lit span:last-child svg{width:14px;height:14px;fill:none;filter:none}
+.replaying #music[hidden]+#menu{margin-left:auto}
+.replaying #date{min-width:0;overflow:hidden}
+.replayLabel{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ice);font:14px/1.7 var(--s);letter-spacing:.06em}
+@media(max-height:535px){#home .coverbox{padding:20px 0}.archiveLinks{margin-bottom:6px}}
+@media(prefers-reduced-motion:reduce){.archiveLinks{animation:none}}

@@ -1,6 +1,53 @@
 /* iOS X 聊天室。引擎只读取数据，系统提示单语，台词与输入稿按 ko / zh 成对显示。 */
 'use strict';
 const SnowChat=(()=>{
+ // 只在加载时作格式转换。聊天引擎、原始台词、每场计分相互独立。
+ function fromText(source,file='聊天室'){
+  const room={opening:[],questions:[],ordinary:[]};
+  let dest=null,q=null,n=0;
+  const fail=s=>{throw Error(file+' 第 '+n+' 行　'+s)};
+  function integer(s,min=0){
+   if(!/^-?\d+$/.test(s)||!Number.isSafeInteger(+s)||+s<min)fail('请检查分数或等待毫秒数');
+   return +s
+  }
+  for(const raw of source.split(/\r?\n/)){
+   n++;
+   const line=raw.trim();if(!line||line.startsWith('//'))continue;
+   const tag=line.match(/^【([^】]+)】(.*)$/);
+   if(tag){
+    const [op,a,b]=tag[1].split(/[|｜]/),v=tag[2];
+    switch(op){
+     case '标题':room.title=v;break;
+     case '进入':room.enter=v;break;
+     case '退出':room.exit=v;break;
+     case '开场':q=null;dest=room.opening;break;
+     case '普通收尾':q=null;dest=room.ordinary;break;
+     case '问题':case '隐藏问题':
+      q={prompt:[],options:[],reply:[]};dest=q.prompt;
+      if(op==='问题')room.questions.push(q);
+      else{
+       if(room.hidden)fail('每场只支持一个隐藏问题');
+       room.hidden={threshold:integer(a),pauseMs:integer(b??'2000'),typing:'对方正在输入中……',question:q}
+      }
+      break;
+     case '回复':if(!q)fail('请先写问题');dest=q.reply;break;
+     case '撤回等待':if(!q)fail('请先写问题');q.afterEraseMs=integer(a);break;
+     case '输入提示':if(!room.hidden)fail('请先写隐藏问题');room.hidden.typing=v;break;
+     default:fail('不认识的聊天室标签 '+op)
+    }
+    continue
+   }
+   const fields=line.split('｜'),[side,ko,zh,score]=fields;
+   if(!dest||!ko||!zh||fields.length>(side==='选项'?4:3))fail('请用「对方｜韩文｜中文」格式');
+   if(side==='我'||side==='对方')dest.push({side:side==='我'?'me':'them',ko,zh});
+   else if(q&&side==='草稿')(q.drafts??=[]).push({ko,zh});
+   else if(q&&side==='选项'){
+    const opt={ko,zh};if(score!==undefined)opt.score=integer(score,-Infinity);q.options.push(opt)
+   }else fail('请检查角色、问题或选项')
+  }
+  if(!room.enter||!room.exit)fail('缺少进入或退出提示');
+  check(room);return room
+ }
  function check(room){
   const pair=v=>typeof v?.ko==='string'&&typeof v?.zh==='string';
   const validList=rows=>Array.isArray(rows)&&rows.every(row=>pair(row)&&['them','me'].includes(row.side));
@@ -173,6 +220,6 @@ const SnowChat=(()=>{
   play(true);
   return {rewind,destroy(){stopped=true;seq++}}
  }
- return {check,chatPlan,startChat}
+ return {check,chatPlan,startChat,fromText}
 })();
 if(typeof module!=='undefined')module.exports=SnowChat;
