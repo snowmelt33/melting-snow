@@ -165,6 +165,11 @@ function store(){if(replaying)return;try{localStorage.setItem(book.key,JSON.stri
 // 按已知版本迁移存档。沿原选项恢复路线，避开已合并或删除的页面。
 // 老聊天室没有对应的双语进度，停在新聊天室入口。原记录保留。
 function previousSave(b){
+ // Day 3 接在原 112 页之后。旧档的聊天室仍是第 111 号页，保留所有选择和对话游标。
+ if(b.key==='snow-reader-v1-8j0dqg'){
+  const key='snow-reader-v1-15cac36';
+  return JSON.parse(localStorage.getItem(key))??previousSave({...b,key})
+ }
  // 已核对过的 112 页版本。仅在页面与选项顺序相同的版本之间迁移。
  if(b.key==='snow-reader-v1-15cac36'){
   const key='snow-reader-v1-2nis82';
